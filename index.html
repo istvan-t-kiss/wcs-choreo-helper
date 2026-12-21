@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Choreo Helper – dance choreography ideation & progress</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💃</text></svg>">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <header id="topbar">
+    <button id="btn-projects" class="ghost" title="Project browser">☰ Projects</button>
+    <input id="project-title" type="text" placeholder="Choreography title" aria-label="Project title">
+    <span id="save-status" class="muted small"></span>
+    <span class="spacer"></span>
+    <span id="branch-chip" class="chip branch" title="Current variant (git branch)"></span>
+    <button id="btn-save-version" title="Save a named version (Ctrl+S)">💾 Save version</button>
+    <button id="btn-history" title="Versions, variants, restore, merge">🕘 History</button>
+    <button id="btn-project-settings" class="ghost" title="Project details">⚙ Project</button>
+    <button id="btn-settings" class="ghost" title="App settings">⚙ Settings</button>
+  </header>
+
+  <section id="songbar">
+    <div class="row source-row">
+      <strong>🎵</strong>
+      <input id="song-url" type="url" placeholder="Paste a YouTube / Spotify / Vimeo / audio-file link…">
+      <button id="btn-song-load">Load</button>
+      <button id="btn-song-file" title="Use an audio/video file from this computer">📂 Local file…</button>
+      <span id="song-label" class="muted small"></span>
+      <span class="spacer"></span>
+      <button id="btn-toggle-video" class="ghost small" title="Show / hide the player">▾ Player</button>
+    </div>
+    <div id="song-player"></div>
+    <div class="row transport">
+      <button id="btn-play" class="primary" title="Play / pause (Space)">▶</button>
+      <button id="btn-back" class="small" title="Back 5 s">⏪ 5s</button>
+      <span id="song-time" class="mono">0:00.0</span>
+      <label class="small" title="Playback speed (local files, YouTube, Vimeo)">Speed
+        <select id="song-rate"><option>0.5</option><option>0.75</option><option>0.9</option><option selected>1</option><option>1.1</option><option>1.25</option></select></label>
+      <span class="sep"></span>
+      <label class="small">BPM <input id="song-bpm" type="number" min="20" max="300" step="0.1" class="num"></label>
+      <button id="btn-tap" class="small" title="Tap along to the beat to measure the tempo">Tap tempo</button>
+      <label class="small" title="Time (in the song) of count 1 of the first line">Count 1 at <input id="song-offset" type="text" class="time" placeholder="0:00"></label>
+      <button id="btn-offset-now" class="small" title="Set the first count to the current playback position">⏱ = now</button>
+      <button id="btn-offset-minus" class="small" title="Shift counts earlier (−0.05 s)">−</button>
+      <button id="btn-offset-plus" class="small" title="Shift counts later (+0.05 s)">+</button>
+      <span class="sep"></span>
+      <label class="small"><input id="follow" type="checkbox"> Follow</label>
+      <label class="small" title="Audible click on every beat"><input id="metronome" type="checkbox"> Click</label>
+    </div>
+  </section>
+
+  <main id="panes">
+    <section id="lyrics-pane" class="pane">
+      <div class="pane-head">
+        <h2>Lyrics &amp; counts</h2>
+        <form id="timing-bar" class="row small" onsubmit="return false">
+          <label>Meter <select name="meter">
+            <option>4/4</option><option>3/4</option><option>2/4</option><option>6/8</option><option>12/8</option><option value="custom">other…</option></select></label>
+          <label title="Beats (counts) per lyrics line">Counts/line <input name="beatsPerLine" type="number" min="1" max="32" class="num"></label>
+          <label title="Lines per verse">Lines/verse <input name="linesPerVerse" type="number" min="1" max="32" class="num"></label>
+          <label title="How many verses of the main body to show (0 = all)">Verses <input name="versesShown" type="number" min="0" max="99" class="num"></label>
+          <label title="Count labels">Counts <select name="countStyle"><option value="line">1…8 per line</option><option value="bar">per bar</option></select></label>
+        </form>
+        <div class="row small">
+          <button id="btn-edit-lyrics" class="small">✎ Edit lyrics</button>
+          <button id="btn-open-lyrics" class="small ghost" title="Open a .txt / .lrc lyrics file">📂 Open…</button>
+          <button id="btn-add-section" class="small ghost" title="Add an intro, outro, bridge, refrain… with its own timing">＋ Section</button>
+          <button id="btn-clear-beats" class="small ghost" title="Remove manual word placements">↺ Word timing</button>
+        </div>
+      </div>
+      <div id="lyrics-content" class="pane-body"></div>
+      <div class="pane-body editor-body">
+        <textarea id="lyrics-editor" spellcheck="false" placeholder="Paste lyrics here.&#10;&#10;[Intro | lines=2]&#10;&#10;[Verse 1]&#10;First line of the song&#10;Second line…&#10;&#10;[Chorus]&#10;…&#10;&#10;[Bridge | meter=3/4 beats=6]&#10;…&#10;&#10;[Outro | lines=4]"></textarea>
+        <details class="syntax-help small">
+          <summary>Format help</summary>
+          <ul>
+            <li><code>[Name]</code> on its own line starts a section: Intro, Verse, Pre-Chorus, Chorus/Refrain, Bridge, Break, Outro…</li>
+            <li>Options after <code>|</code>: <code>meter=3/4</code> <code>beats=6</code> (counts per line) <code>verse=2</code> (lines per verse) <code>lines=4</code> (minimum lines, e.g. instrumental) <code>bpm=96</code> <code>repeat=2</code></li>
+            <li>A blank line starts a new verse.</li>
+            <li><code>{3}word</code> pins a word to count 3 (you can also drag words onto counts).</li>
+          </ul>
+        </details>
+      </div>
+    </section>
+
+    <div id="splitter" title="Drag to resize"></div>
+
+    <section id="ideas-pane" class="pane">
+      <div class="pane-head">
+        <h2>Ideas <span id="ideas-progress" class="small muted"></span></h2>
+        <div class="row small">
+          <button id="btn-new-idea" class="primary small">＋ Idea</button>
+          <input id="ideas-search" type="search" placeholder="Search ideas…">
+          <select id="ideas-status">
+            <option value="">All statuses</option><option value="idea">💡 Ideas</option><option value="trying">🧪 Trying</option><option value="keep">✅ Keep</option><option value="drop">🗑 Dropped</option>
+          </select>
+        </div>
+        <div id="ideas-focus" class="focus-bar small" hidden>
+          Showing <span id="ideas-focus-label"></span>
+          <button id="btn-focus-clear" class="small ghost">Show all ✕</button>
+        </div>
+      </div>
+      <div id="ideas-list" class="pane-body"></div>
+    </section>
+  </main>
+
+  <div id="mobile-tabs">
+    <button data-pane="lyrics-pane" class="active">Lyrics</button>
+    <button data-pane="ideas-pane">Ideas</button>
+  </div>
+
+  <noscript>Choreo Helper needs JavaScript.</noscript>
+
+  <!-- vendored libraries (work offline) -->
+  <script src="vendor/js-yaml.min.js"></script>
+  <script src="vendor/jszip.min.js"></script>
+  <script src="vendor/lightning-fs.min.js"></script>
+  <script src="vendor/buffer.min.js"></script>
+  <script src="vendor/isomorphic-git.min.js"></script>
+  <!-- app -->
+  <script src="js/util.js"></script>
+  <script src="js/fs.js"></script>
+  <script src="js/vcs.js"></script>
+  <script src="js/lyrics.js"></script>
+  <script src="js/project.js"></script>
+  <script src="js/players.js"></script>
+  <script src="js/cloud.js"></script>
+  <script src="js/lyricsView.js"></script>
+  <script src="js/ideasView.js"></script>
+  <script src="js/historyView.js"></script>
+  <script src="js/browser.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

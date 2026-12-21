@@ -1,0 +1,47 @@
+# --- Choreo Helper app repository ---
+# Note: vendor/ IS committed on purpose – the app must run offline from file:// without a build step.
+
+# Choreography data: keep your own projects out of the app's source repo.
+# (Each project folder has its own git history; point the app's workspace at a folder elsewhere,
+#  or keep it in one of these ignored folders inside the checkout.)
+/workspace/
+/projects/
+/my-projects/
+*.choreo.zip
+
+# Design previews / mockups shown via claude-box
+.artifacts/
+
+# Optional tooling (if npm is ever used to update vendored libraries or run tests)
+node_modules/
+package-lock.json
+npm-debug.log*
+test-results/
+playwright-report/
+.playwright-mcp/
+*.log
+
+# Local secrets / environment (cloud tokens are stored in the browser, never in files – just in case)
+.env
+.env.*
+
+# Editors & IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+*.code-workspace
+
+# OS clutter
+.DS_Store
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.directory
+.Trash-*
+
+# Chrome File System Access temporary swap files (left behind if a write is interrupted)
+*.crswap

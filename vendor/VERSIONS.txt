@@ -1,0 +1,5 @@
+isomorphic-git 1.45.14 MIT
+@isomorphic-git/lightning-fs 4.10.5 MIT
+js-yaml 5.6.1 MIT
+jszip 3.10.2 (MIT OR GPL-3.0-or-later)
+buffer 6.0.3 MIT (bundled with esbuild as window.Buffer)

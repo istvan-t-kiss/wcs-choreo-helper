@@ -1,0 +1,175 @@
+# 💃 Choreo Helper
+
+A static web app for **dance choreography ideation and progress tracking**. It runs straight
+from disk: open `index.html` in a browser, with no install, build step or web server.
+
+- **Lyrics on musical counts.** Paste or open lyrics. They are laid out line by line over count boxes
+  (default 4/4, 8 counts per line, 4 lines per verse). You can change the meter, counts per line,
+  lines per verse, how many verses are shown, and the count labels.
+- **Sections.** Intro, outro, bridge, chorus/refrain, break and so on. Each section can have its own
+  meter, counts, lines, tempo and repeats.
+- **Song player.** Plays YouTube, Vimeo, Spotify, a direct audio/video link, or a **local file**.
+  With the BPM and the "count 1" time set, the current count lights up as the song plays and the
+  lyrics follow along. Click any count to jump there. There is also tap tempo, a metronome click
+  and a speed control.
+- **Ideas pane.** Ideas can be text notes, pictures (upload, paste or drop), or video clips
+  (YouTube, Vimeo, direct link or local file) **cropped to a start and end time**, with optional
+  looping. Ideas can be **nested** (drag ⠿ onto another idea, or use "Nested under"). Each idea has
+  a status (💡 idea / 🧪 trying / ✅ keep / 🗑 dropped) so you can track progress.
+- **Linking ideas.** Select any words in the lyrics, then choose *New idea* or *Link existing*.
+  You can also shift‑click two counts to link a time range, or type song timestamps in the idea
+  editor. Linked words are underlined like hyperlinks; clicking one shows its ideas on the right,
+  and snippets play from there.
+- **Projects** are plain folders with YAML and text files, and each one has its **own git
+  repository**: save version, restore, fork a variant, merge variants, and a history graph.
+- **Cloud.** You can keep the workspace in a Dropbox/Drive sync folder, or upload and download
+  project bundles directly to Dropbox or Google Drive.
+
+## Getting started
+
+1. Open `index.html` by double‑clicking it, or drag it into a browser window.
+2. Pick a storage option:
+   - **📁 Workspace folder** (Chrome, Edge, Brave, Opera): projects are real folders on your disk.
+     This is the recommended option.
+   - **🗄 Browser storage** (any browser, including Firefox and Safari): projects live inside the
+     browser. Use **Export** to make backups or move projects to another machine.
+3. Click **✨ Example project** to try things out, or **＋ New project**.
+4. Load the song (a link or **📂 Local file…**). Set the **BPM**, either typed in or with *Tap tempo*
+   (key `t`). Then set **Count 1 at**: play the song and press *⏱ = now* on the first count of the
+   first line. Use the − / + buttons to fine‑tune.
+
+Keyboard shortcuts: `Space` play/pause · `t` tap tempo · `Ctrl/Cmd+S` save a version.
+
+## Lyrics format (`lyrics.txt`)
+
+```text
+[Intro | lines=2]                 ← instrumental intro, 2 lines of 8 counts
+
+[Verse 1]
+{1}City lights are {5}humming      ← {n} pins a word to count n (drag & drop does this for you)
+Underneath my window pane
+                                   ← a blank line starts a new verse
+[Bridge | meter=3/4 beats=6 verse=2 bpm=90]
+…
+[Chorus | repeat=2]
+…
+[Outro | lines=4]
+```
+
+| option   | meaning                                                   |
+|----------|-----------------------------------------------------------|
+| `meter`  | time signature of the section, e.g. `3/4`, `6/8`         |
+| `beats`  | counts per line                                           |
+| `verse`  | lines per verse                                           |
+| `lines`  | minimum number of lines (empty lines for instrumentals)   |
+| `bpm`    | tempo override for the section                            |
+| `repeat` | play the section n times (e.g. a refrain)                 |
+| `counts` | `line` (1…8) or `bar` (1…4 1…4) count labels              |
+
+Sections named *Verse*, and any text before the first header, are the main body and use the
+song‑wide timing from the toolbar. Every other section can be configured on its own, either with
+⚙ on the section or with **＋ Section**. Words without a `{n}` marker are spread evenly over the
+counts of their line.
+
+## Project folder layout
+
+```
+my-workspace/
+  my-choreo/
+    project.yaml     title, song source, BPM, count‑1 offset, timing defaults, notes
+    lyrics.txt       lyrics + sections + {beat} markers
+    ideas.yaml       ideas (tree via `parent`), status, tags, media, links to lyrics/time
+    media/           pictures and small clips (versioned)
+    media/large/     song files and big videos (≥ 15 MB). Git‑ignored, but kept in the folder and in exports
+    .git/            the history
+```
+
+Every file is plain text and diff‑friendly, so you can edit it by hand. Use **☰ Projects → Open**
+to reload a project after editing it outside the app.
+
+A lyric link is stored as a word range plus the quoted text. When the lyrics change, the app
+searches for the quote again; if it can't find it, the link turns *stale* (shown dashed and
+struck through).
+
+## History, variants and merging
+
+- **Autosave**: files are written about a second after each change. A snapshot commit is made
+  every *N* minutes of work (Settings; default 10, 0 = off) and before risky operations.
+- **💾 Save version** (`Ctrl+S`): a named commit.
+- **🕘 History** shows a graph of all versions and variants:
+  - **Restore** brings an old version back as a *new* commit, so nothing is lost.
+  - **Fork variant** creates a git branch from any version so you can try an alternative.
+  - **Switch variant** and **Merge variant**. Merging is semantic: ideas are merged one by one by
+    id, and YAML settings are merged field by field. When both sides changed the same thing, the
+    side you prefer wins, and the app lists those decisions afterwards.
+
+**Advanced users:** a workspace folder project is a normal git repository (default branch
+`main`), so `git log`, `git diff`, GitHub Desktop, pushing to a remote and so on all work. Commit
+or switch branches with the app closed, or reload the project afterwards. Browser‑storage
+projects contain the same repository, and **Export** (with history) gives you a zip of it.
+
+## Cloud storage
+
+**Easiest: no setup.** Choose a workspace folder *inside* your Dropbox, Google Drive or OneDrive
+desktop sync folder. Everything, including the history, syncs automatically.
+
+**Direct upload/download of bundles** (☰ Projects → ☁ Upload / ☁ Cloud). A page opened from
+`file://` can't complete an OAuth sign‑in redirect, so paste an access token in **⚙ Settings**.
+The token is stored only in this browser.
+
+- **Dropbox:** go to <https://www.dropbox.com/developers/apps>, choose *Create app* → *Scoped access* →
+  *App folder*. Under *Permissions*, enable `files.content.write` and `files.content.read`. Then,
+  on the *Settings* tab, click *Generate access token*. Bundles are stored in
+  `Apps/<your app>/ChoreoHelper/`.
+- **Google Drive:** go to <https://developers.google.com/oauthplayground>. Select the scope
+  `https://www.googleapis.com/auth/drive.file`, authorize, then click *Exchange authorization code
+  for tokens* and copy the *access token*. Google tokens expire after about an hour; paste a new
+  one when uploads start failing with 401.
+
+Bundles are `<project>.choreo.zip` files that contain the whole project folder, including its
+history. Downloading one imports it into the current workspace (as a copy or replacing the
+existing project).
+
+## Notes and limitations
+
+- **YouTube from `file://`:** YouTube sometimes refuses embedded playback on pages without a web
+  origin ("Error 153"). If that happens, you have three options:
+  1. Use the *Open on YouTube* link and the count highlighting with a local copy of the audio.
+  2. Use a local audio or video file.
+  3. Serve the folder locally. This is optional and only needed for this case: run
+     `python3 -m http.server 8000` in this folder and open <http://localhost:8000>. Note that
+     browser storage is separate per address.
+- **Spotify** embeds play 30‑second previews unless you're signed in to Spotify in the same
+  browser. Seeking and position tracking come from Spotify's embed API.
+- **Other streaming sites** that can't be embedded open in a new tab, and a manual clock drives the counts.
+- **Folder workspaces** need the File System Access API, which Chromium‑based browsers support.
+  Other browsers use browser storage.
+- The first time after a browser restart, click **🔓 Re‑open "folder"** in the project browser to
+  grant access to the folder again. This is a browser security rule.
+
+## Tech
+
+Plain HTML, CSS and JavaScript with classic scripts, so it works from `file://`. There are no build
+tools. The libraries are vendored in `vendor/` (see `vendor/VERSIONS.txt`):
+[isomorphic-git](https://isomorphic-git.org) (git in the browser),
+[LightningFS](https://github.com/isomorphic-git/lightning-fs) (IndexedDB file system),
+[js-yaml](https://github.com/nodeca/js-yaml), [JSZip](https://stuk.github.io/jszip/) and
+[buffer](https://github.com/feross/buffer). YouTube, Vimeo and Spotify player APIs load from their
+sites only when you use them.
+
+```
+index.html
+css/app.css
+js/util.js         helpers, dialogs, IndexedDB key-value store
+js/fs.js           File System Access adapter + browser storage, both with an fs API that git uses
+js/vcs.js          git: commit, history graph, restore, fork, switch, semantic merge
+js/lyrics.js       lyrics parser, sections, verse/line/beat layout, timing
+js/project.js      project files, media, import/export; settings
+js/players.js      YouTube / Vimeo / Spotify / HTML5 / link players behind one interface
+js/cloud.js        Dropbox & Google Drive bundles
+js/lyricsView.js   left pane
+js/ideasView.js    right pane + idea editor
+js/historyView.js  history graph & version operations
+js/browser.js      project browser, settings
+js/app.js          wiring, song bar, autosave
+```
