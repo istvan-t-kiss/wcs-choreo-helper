@@ -22,7 +22,8 @@
 
 CH.lyrics = (() => {
   const HEADER = /^\s*\[([^\]]*)\]\s*$/;
-  const MARK = /^\{(?:([+-]?\d+):)?(\d+(?:\.\d+)?)?(?:~(\d+(?:\.\d+)?))?\}(.*)$/;
+  const MARK = /^\{(?:([+-]?\d+):)?(\d+(?:\.\d+)?)?(?:~(\d+(?:\.\d+)?))?(!)?\}(.*)$/;
+  const SHIFT = /^\{@([+-]?\d+(?:\.\d+)?)\}$/;
 
   const KINDS = [
     ['intro', /^intro/i], ['outro', /^(outro|ending|coda)/i], ['prechorus', /^pre-?chorus/i],
@@ -59,40 +60,52 @@ CH.lyrics = (() => {
    *                  anywhere in the song (pickups, words spilling over a section border…).
    *   {3~4}word      starts on count 3 and is held for 4 counts (melisma)
    *   {~2}word       held for 2 counts, start position flows automatically
+   *   {3!}word       LOCKED on count 3 (any marker with a count can end in "!"): the word keeps
+   *                  its beat when other words are moved, ignores line shifts and stops ripples
+   *   {@+2}          (first token of a line) shifts the whole line by 2 counts (fractions and
+   *                  negative values allowed) – written by "ripple" moves
    * A marker may also stand alone before the word: "{3} word". */
   function parseMark(t) {
     const m = t.match(MARK);
     if (!m || (m[1] == null && m[2] == null && m[3] == null)) return null;
+    const pin = m[2] != null ? parseFloat(m[2]) : (m[1] != null ? 1 : null);
     return {
       rowOff: m[1] != null ? parseInt(m[1], 10) : 0,
-      pin: m[2] != null ? parseFloat(m[2]) : (m[1] != null ? 1 : null),
+      pin,
       dur: m[3] != null && parseFloat(m[3]) > 0 ? parseFloat(m[3]) : null,
-      rest: m[4],
+      lock: !!m[4] && pin != null,
+      rest: m[5],
     };
   }
   const num = (x) => String(+(+x).toFixed(2));
   function formatMark(w) {
     if (w.pin == null && !w.durSpec) return '';
     const off = w.pin != null && w.rowOff ? (w.rowOff > 0 ? '+' : '') + w.rowOff + ':' : '';
-    return '{' + off + (w.pin != null ? num(w.pin) : '') + (w.durSpec ? '~' + num(w.durSpec) : '') + '}';
+    return '{' + off + (w.pin != null ? num(w.pin) : '') + (w.durSpec ? '~' + num(w.durSpec) : '') + (w.locked && w.pin != null ? '!' : '') + '}';
   }
+  const formatShift = (s) => (Math.abs(s) > 0.004 ? `{@${s > 0 ? '+' : ''}${num(s)}} ` : '');
 
-  function tokenize(raw) {
+  /** {shift, words} of one lyrics line */
+  function tokenizeLine(raw) {
     const toks = raw.trim() ? raw.trim().split(/\s+/) : [];
     const words = [];
-    let pending = null;
+    let pending = null, shift = 0;
     for (const t of toks) {
+      const sm = t.match(SHIFT);
+      if (sm) { shift += parseFloat(sm[1]); continue; }
       const mk = parseMark(t);
       if (mk && !mk.rest) { pending = mk; continue; }
-      const spec = mk || pending || { rowOff: 0, pin: null, dur: null };
+      const spec = mk || pending || { rowOff: 0, pin: null, dur: null, lock: false };
       words.push({
         text: mk ? mk.rest : t, pin: spec.pin, rowOff: spec.pin != null ? spec.rowOff : 0, durSpec: spec.dur,
-        explicit: spec.pin != null || spec.dur != null,
+        locked: !!spec.lock, explicit: spec.pin != null || spec.dur != null,
       });
       pending = null;
     }
-    return words;
+    return { shift, words };
   }
+  const tokenize = (raw) => tokenizeLine(raw).words;
+  const formatLine = (lead, shift, words) => lead + formatShift(shift) + words.map((w) => formatMark(w) + w.text).join(' ');
 
   /** index of the row containing global beat position g (0-based beats from song start) */
   function rowIndexAt(rows, g) {
@@ -111,14 +124,15 @@ CH.lyrics = (() => {
     const words = line.words, n = words.length;
     if (!n) return;
     const own = rows[line.row];
-    const start = own.startBeat, end = start + own.beats;
+    const S = line.shift || 0; // line shift (ripple); locked words ignore it
+    const start = own.startBeat + S, end = start + own.beats;
     const last = rows[rows.length - 1];
     const total = last.startBeat + last.beats;
     const anchors = [];
     words.forEach((w, i) => {
       if (w.pin == null) return;
       const r = rows[Math.min(Math.max(line.row + w.rowOff, 0), rows.length - 1)];
-      w.g = r.startBeat + Math.min(Math.max(w.pin, 1), r.beats + 0.99) - 1;
+      w.g = r.startBeat + Math.min(Math.max(w.pin, 1), r.beats + 0.99) - 1 + (w.locked ? 0 : S);
       anchors.push(i);
     });
     const weight = (w) => w.durSpec || 1;
@@ -190,7 +204,8 @@ CH.lyrics = (() => {
       if (hm) { const { name, opts } = parseHeader(hm[1]); newSection(name, opts, i); return; }
       if (!raw.trim()) { if (cur && cur.paragraphs[cur.paragraphs.length - 1].length) cur.paragraphs.push([]); return; }
       if (!cur) newSection('', {}, -1);
-      const line = { n: lyricNo++, src: i, raw, words: tokenize(raw) };
+      const tl = tokenizeLine(raw);
+      const line = { n: lyricNo++, src: i, raw, words: tl.words, shift: tl.shift };
       line.words.forEach((w, wi) => { w.idx = wi; w.line = line.n; });
       lines.push(line);
       cur.paragraphs[cur.paragraphs.length - 1].push(line);
@@ -304,24 +319,28 @@ CH.lyrics = (() => {
     for (const [ln, es] of byLine) {
       const line = model.lines[ln];
       if (!line) continue;
-      const words = tokenize(line.raw);
+      const tl = tokenizeLine(line.raw);
       for (const e of es) {
-        const w = words[e.word];
+        if (e.shiftBy) { tl.shift += e.shiftBy; continue; } // line-level shift (ripple)
+        const w = tl.words[e.word];
         if (!w) continue;
         const s = e.spec || { rowOff: 0, pin: null, dur: null };
         w.pin = s.pin != null ? Math.max(1, +(+s.pin).toFixed(2)) : null;
         w.rowOff = w.pin != null ? s.rowOff || 0 : 0;
         w.durSpec = s.dur > 0 ? +(+s.dur).toFixed(2) : null;
+        w.locked = !!s.lock && w.pin != null;
       }
-      src[line.src] = line.raw.match(/^\s*/)[0] + words.map((w) => formatMark(w) + w.text).join(' ');
+      src[line.src] = formatLine(line.raw.match(/^\s*/)[0], tl.shift, tl.words);
     }
     return src.join('\n');
   }
 
-  /** timing spec that puts a word of `line` at global beat g */
-  function specAt(model, line, g, dur) {
-    const r = model.rows[rowIndexAt(model.rows, Math.max(0, g))];
-    return { rowOff: r.index - line.row, pin: g - r.startBeat + 1, dur: dur || null };
+  /** timing spec that puts a word of `line` at global beat g.
+   *  Unlocked pins are relative to the line shift, locked pins are absolute. */
+  function specAt(model, line, g, dur, lock) {
+    const base = Math.max(0, g - (lock ? 0 : line.shift || 0));
+    const r = model.rows[rowIndexAt(model.rows, base)];
+    return { rowOff: r.index - line.row, pin: base - r.startBeat + 1, dur: dur || null, lock: !!lock };
   }
 
   /** words of a (from..to) selection in lyric order */
@@ -344,36 +363,84 @@ CH.lyrics = (() => {
    *  mode 'stretch' – like spread, but every word is held for its share (melisma)
    *  mode 'hold'    – keep positions, hold the selection for `span` counts in total
    *  mode 'reset'   – remove the markers (words flow automatically again)
+   *  mode 'lock'    – lock the words on their current beats
+   *  mode 'unlock'  – unlock them (they stay where they are, as normal pins)
+   * Locked words in the selection are never re-timed (only 'unlock' touches them).
+   * opts.ripple: when the end of the selection moves by Δ counts, all following words move by Δ
+   * as well – up to the next locked word, which stays put (and everything after it).
+   * Returns {text, info:{changed, skippedLocked, delta, rippled, stoppedAt}}.
    */
-  function retime(text, timing, from, to, mode, gStart, span) {
+  function retime(text, timing, from, to, mode, gStart, span, opts = {}) {
     const model = parse(text, timing);
-    const ws = wordsIn(model, from, to);
-    if (!ws.length) return text;
+    const all = wordsIn(model, from, to);
+    const info = { changed: 0, skippedLocked: 0, delta: 0, rippled: 0, stoppedAt: null };
+    if (!all.length) return { text, info };
     const lineOf = (w) => model.lines[w.line];
     const edits = [];
+    const put = (w, spec) => { edits.push({ line: w.line, word: w.idx, spec }); info.changed++; };
+    if (mode === 'lock' || mode === 'unlock') {
+      for (const w of all) if (w.locked !== (mode === 'lock')) put(w, specAt(model, lineOf(w), w.g, w.durSpec, mode === 'lock'));
+      return { text: edits.length ? setWordTiming(text, edits) : text, info };
+    }
+    const ws = all.filter((w) => !w.locked);
+    info.skippedLocked = all.length - ws.length;
+    if (!ws.length) return { text, info };
     const n = ws.length;
-    if (mode === 'reset') ws.forEach((w) => edits.push({ line: w.line, word: w.idx, spec: null }));
+    const endOf = (g, dur) => g + (dur || 0);
+    const last = ws[n - 1];
+    const oldEnd = endOf(last.g, last.durSpec);
+    let newEnd = oldEnd;
+    if (mode === 'reset') ws.forEach((w) => put(w, null));
     else if (mode === 'move') {
       const delta = gStart - ws[0].g;
-      ws.forEach((w) => edits.push({ line: w.line, word: w.idx, spec: specAt(model, lineOf(w), w.g + delta, w.durSpec) }));
+      ws.forEach((w) => put(w, specAt(model, lineOf(w), w.g + delta, w.durSpec)));
+      newEnd = oldEnd + delta;
     } else if (mode === 'spread' || mode === 'stretch') {
       const step = span / n;
-      ws.forEach((w, k) => edits.push({ line: w.line, word: w.idx, spec: specAt(model, lineOf(w), gStart + k * step, mode === 'stretch' ? step : null) }));
+      ws.forEach((w, k) => put(w, specAt(model, lineOf(w), gStart + k * step, mode === 'stretch' ? step : null)));
+      newEnd = endOf(gStart + (n - 1) * step, mode === 'stretch' ? step : null);
     } else if (mode === 'hold') {
       // keep where the words are, make the phrase last `span` counts; the last word takes the rest
       const startG = ws[0].g, endG = startG + span;
       ws.forEach((w, k) => {
         const next = k < n - 1 ? ws[k + 1].g : endG;
-        edits.push({ line: w.line, word: w.idx, spec: specAt(model, lineOf(w), w.g, Math.max(0.25, next - w.g)) });
+        put(w, specAt(model, lineOf(w), w.g, Math.max(0.25, next - w.g)));
       });
+      newEnd = endG;
     }
-    return setWordTiming(text, edits);
+    const delta = info.delta = +(newEnd - oldEnd).toFixed(4);
+    if (opts.ripple && mode !== 'reset' && Math.abs(delta) > 1e-3) ripple(model, to, delta, edits, info);
+    return { text: setWordTiming(text, edits), info };
+  }
+
+  /** shift every word after `after` by delta counts, stopping at the first locked word */
+  function ripple(model, after, delta, edits, info) {
+    let lastEnd = null; // end (start + hold) of the last shifted word, after the shift
+    const track = (w) => { lastEnd = Math.max(lastEnd == null ? -Infinity : lastEnd, w.g + delta + (w.durSpec || 0)); info.rippled++; };
+    for (const line of model.lines) {
+      if (line.n < after.line) continue;
+      const rest = line.words.filter((w) => line.n > after.line || w.idx > after.word);
+      if (!rest.length) continue;
+      const lockAt = rest.findIndex((w) => w.locked);
+      const whole = line.n > after.line && lockAt < 0;
+      if (whole) { edits.push({ line: line.n, shiftBy: delta }); rest.forEach(track); continue; }
+      // partial line: pin the moving words individually
+      const moving = lockAt < 0 ? rest : rest.slice(0, lockAt);
+      for (const w of moving) { edits.push({ line: w.line, word: w.idx, spec: specAt(model, line, w.g + delta, w.durSpec) }); track(w); }
+      if (lockAt >= 0) {
+        const L = info.stoppedAt = rest[lockAt];
+        // shifted words now reach the locked word? (a plain word occupies at least ¼ count)
+        info.collision = lastEnd != null && lastEnd > L.g - 0.25 + 1e-6;
+        return;
+      }
+    }
   }
 
   function clearBeats(text, lyricLine) {
     const model = parse(text);
     const line = lyricLine == null ? null : model.lines[lyricLine];
-    const strip = (s) => s.replace(/(^|\s)\{[+\-\d.:~]*\}/g, '$1');
+    // removes pins, holds and line shifts – but keeps locked words ("…!}")
+    const strip = (s) => s.replace(/(^|\s)\{[+\-\d.:~@]*\}/g, '$1').replace(/^(\s*)\s+/, '$1');
     if (line) { model.src[line.src] = strip(line.raw); return model.src.join('\n'); }
     return model.src.map((l) => (HEADER.test(l) ? l : strip(l))).join('\n');
   }
@@ -405,5 +472,5 @@ CH.lyrics = (() => {
     return null;
   }
 
-  return { parse, parseHeader, formatHeader, tokenize, rangeText, cmp, setWordTiming, specAt, wordsIn, globalBeat, retime, rowIndexAt, clearBeats, setHeader, insertSection, rowAtTime, kindOf, parseMeter };
+  return { parse, parseHeader, formatHeader, tokenize, tokenizeLine, rangeText, cmp, setWordTiming, specAt, wordsIn, globalBeat, retime, rowIndexAt, clearBeats, setHeader, insertSection, rowAtTime, kindOf, parseMeter };
 })();

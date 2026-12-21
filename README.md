@@ -64,6 +64,8 @@ Underneath my window pane
 | `{+1:3}word`    | word starts on count 3 of the **next** row (`-1` = previous, `+2` …). Rows are counted across verses and sections, so a word can be placed anywhere: pickups into the previous line, words spilling over a section border |
 | `{3~4}word`     | starts on count 3 and is **held for 4 counts** (melisma)                          |
 | `{~2}word`      | held for 2 counts, start flows automatically                                      |
+| `{3!}word`      | **locked** on count 3. Any marker with a count can end in `!`, e.g. `{+1:5~2!}`. Locked words keep their beat when other words move, ignore line shifts, and stop a ripple |
+| `{@+2}`         | at the start of a line: shifts the whole line by 2 counts (negative and fractional values allowed). Ripple moves write this for you |
 
 Words without a marker flow evenly between the pinned ones; held words push the following
 words back.
@@ -78,8 +80,19 @@ sections,** and the popup offers these actions:
 - **⏱ Timing…**: set the start line and count precisely, and choose *move*, *spread evenly over
   N counts*, *stretch (melisma) over N counts* or *hold* (keep the starts and hold up to N counts).
 - **↺**: remove the manual timing from the selection.
+- **🔒 Lock / 🔓 Unlock**: locks the selected words on the beats they're on now, or unlocks them.
+  Use this for parts that must stay where they are, such as a chorus hit on a musical accent.
+  Locking or unlocking never moves a word.
 
-A single word can also be moved with **Alt+drag** onto any count, in any line or section. A plain mouse drag always selects text.
+**Ripple (⇉ in the toolbar, on by default; also a checkbox in the Timing dialog).** When a
+selection is moved or stretched by *n* counts, every word after it shifts by the same *n*
+counts, across lines and sections. The ripple stops at the next locked word: the words before
+it move, and the locked word and everything after it stay put. If the shifted words run into the
+locked word, you get a warning. Whole lines are shifted with a single `{@+n}` marker, shown as a
+⇉ badge next to the line. Re-timing never moves locked words that are inside a selection; you
+get a message telling you which ones were skipped. The ↺ reset buttons keep locked words.
+
+A single word can also be moved with **Alt+drag** onto any count, in any line or section; ripple and locks apply. A plain mouse drag always selects text.
 
 How held words (melismas) look: the word is shown in an *italic, coloured font with a ⌒ mark*.
 A hatched band runs under the counts it's held over, and those count boxes are tinted. If the

@@ -12,7 +12,7 @@ CH.settings = (() => {
   const KEY = 'choreo-helper-settings';
   let data = {};
   try { data = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (_) {}
-  const defaults = { author: { name: '', email: '' }, autoCommitMinutes: 10, theme: 'auto', followPlayback: true };
+  const defaults = { author: { name: '', email: '' }, autoCommitMinutes: 10, theme: 'auto', followPlayback: true, ripple: true };
   return {
     get: (k) => (k in data ? data[k] : defaults[k]),
     set: (k, v) => { data[k] = v; localStorage.setItem(KEY, JSON.stringify(data)); },

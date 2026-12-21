@@ -34,11 +34,13 @@ CH.lyricsView = (() => {
       app.project.touch('timing');
     });
 
+    $('#ripple').checked = CH.settings.get('ripple') !== false;
+    $('#ripple').addEventListener('change', (e) => CH.settings.set('ripple', e.target.checked));
     $('#btn-edit-lyrics').addEventListener('click', () => setEditMode(!editMode));
     $('#btn-open-lyrics').addEventListener('click', openLyricsFile);
     $('#btn-add-section').addEventListener('click', addSectionDialog);
     $('#btn-clear-beats').addEventListener('click', async () => {
-      if (!(await CH.util.confirm('Reset word timing', 'Remove all manual {beat} word placements and spread words evenly again?', 'Reset'))) return;
+      if (!(await CH.util.confirm('Reset word timing', 'Remove all manual word placements, holds and line shifts, and spread words evenly again? Locked 🔒 words are kept.', 'Reset'))) return;
       app.project.lyrics = L.clearBeats(app.project.lyrics);
       app.project.touch('lyrics');
     });
@@ -182,9 +184,9 @@ CH.lyricsView = (() => {
   function wordSpan(w, idx, ghost) {
     if (ghost) return h('span.w.ghost' + (w.dur ? '.melisma' : ''), w.text);
     const ids = idx.words.get(w.line + ':' + w.idx);
-    const cls = '.w' + (w.explicit ? '.pinned' : '') + (w.dur ? '.melisma' : '') + (w.moved ? '.moved' : '') +
+    const cls = '.w' + (w.explicit ? '.pinned' : '') + (w.dur ? '.melisma' : '') + (w.moved ? '.moved' : '') + (w.locked ? '.locked' : '') +
       (ids ? '.linked' : '') + (ids && ids.length > 1 ? '.multi' : '');
-    const timing = `count ${beatLabel(w.beat)}` + (w.dur ? `, held ${+w.dur.toFixed(2)} counts (melisma)` : '') +
+    const timing = (w.locked ? '🔒 locked on ' : '') + `count ${beatLabel(w.beat)}` + (w.dur ? `, held ${+w.dur.toFixed(2)} counts (melisma)` : '') +
       (w.moved ? `, placed outside its own line (lyrics line ${w.line + 1})` : '') + (w.time != null ? ` @ ${fmtTime(w.time, 2)}` : '');
     return h('span' + cls, {
       dataset: { l: w.line, w: w.idx, ideas: ids ? ids.join(',') : '' },
@@ -204,7 +206,7 @@ CH.lyricsView = (() => {
     for (const w of own) cols[col(w.beat)].push(wordSpan(w, idx), ' ');
     // repeated sections show the words of the first pass as ghosts
     if (r.rep > 0 && r.line) for (const w of r.line.words) if (w.row === r.line.row) cols[col(w.beat)].push(wordSpan(w, idx, true), ' ');
-    cols.forEach((ws, i) => grid.appendChild(h('div.wcell' + (i % r.beatsPerBar === 0 ? '.bar' : ''), { style: { gridRow: 1, gridColumn: i + 1 } }, ws)));
+    cols.forEach((ws, i) => grid.appendChild(h('div.wcell' + (i % r.beatsPerBar === 0 ? '.bar' : ''), { style: { gridRow: 1, gridColumn: i + 1 }, dataset: { col: i } }, ws)));
     // held words (melisma) – a band under the words, continuing across rows / sections
     const held = new Set();
     const bands = r.rep === 0 ? (model.bands.get(r.index) || []) : [];
@@ -231,11 +233,13 @@ CH.lyricsView = (() => {
         title: (t != null ? fmtTime(t, 2) + ' – click to play from here, shift+click to select a time range' : 'Set the BPM to enable timing') + (linked ? `\n${linked.length} idea(s) at this time` : ''),
       }, String(label)));
     }
-    const hasPins = r.line && r.line.words.some((w) => w.explicit);
+    const hasPins = r.line && (r.line.shift || r.line.words.some((w) => w.explicit && !w.locked));
+    const shift = r.line && r.rep === 0 && r.line.shift;
     return h('div.lrow' + (own.length || (r.rep > 0 && r.line) ? '' : '.empty'), { dataset: { row: r.index } },
       h('div.lgutter',
         r.start != null ? h('button.time-btn.small', { dataset: { seek: r.start }, title: 'Play from this line' }, fmtTime(r.start)) : h('span.muted.small', '#' + (r.index + 1)),
-        hasPins && r.rep === 0 ? h('button.icon.ghost.small', { title: 'Reset word timing of this lyrics line', dataset: { reset: r.line.n } }, '↺') : null),
+        shift ? h('span.shift-badge', { title: `This lyrics line is shifted by ${shift > 0 ? '+' : ''}${+shift.toFixed(2)} counts (ripple) – locked words are not affected` }, (shift > 0 ? '⇉+' : '⇇') + +shift.toFixed(2)) : null,
+        hasPins && r.rep === 0 ? h('button.icon.ghost.small', { title: 'Reset word timing of this lyrics line (locked words are kept)', dataset: { reset: r.line.n } }, '↺') : null),
       grid);
   }
 
@@ -301,7 +305,16 @@ CH.lyricsView = (() => {
         h('button.small', { title: 'Then click the count where the selection should start (right half of a count = “&”)', on: { click: () => { const s = selection; hidePopover(); startPick('move', s); } } }, '⇥ Move to count'),
         h('button.small', { title: 'Then click the count where the selection should end – the words are held (melisma) until there', on: { click: () => { const s = selection; hidePopover(); startPick('stretch', s); } } }, '↔ Stretch to count'),
         h('button.small', { title: 'Precise timing: start count, spread, hold', on: { click: () => { const s = selection; hidePopover(); timingDialog(s); } } }, '⏱ Timing…'),
-        h('button.small.ghost', { title: 'Remove manual timing of the selected words', on: { click: () => { const s = selection; hidePopover(); applyRetime(s, 'reset'); } } }, '↺'),
+        h('button.small.ghost', { title: 'Remove manual timing of the selected words (locked words are kept)', on: { click: () => { const s = selection; hidePopover(); applyRetime(s, 'reset'); } } }, '↺'),
+        (() => {
+          const ws = L.wordsIn(app.model, selection.from, selection.to);
+          const allLocked = ws.length && ws.every((w) => w.locked);
+          return h('button.small', {
+            title: allLocked ? 'Unlock: the words can be moved again (they stay where they are)'
+              : 'Lock the words on their current beats: moving other words (ripple) will not affect them',
+            on: { click: () => { const s = selection; hidePopover(); applyRetime(s, allLocked ? 'unlock' : 'lock'); } },
+          }, allLocked ? '🔓 Unlock' : '🔒 Lock');
+        })(),
       ) : null);
     document.body.appendChild(pop);
     const pr = pop.getBoundingClientRect();
@@ -327,10 +340,23 @@ CH.lyricsView = (() => {
 
   const timingOf = () => Object.assign({}, app.project.meta.timing, { bpm: app.project.meta.song.bpm, offset: app.project.meta.song.offset });
 
-  function applyRetime(sel, mode, gStart, span) {
+  const rippleOn = () => CH.settings.get('ripple') !== false;
+
+  /** run a timing operation on a selection and explain what happened */
+  function applyRetime(sel, mode, gStart, span, ripple = rippleOn()) {
     const before = app.project.lyrics;
-    app.project.lyrics = L.retime(before, timingOf(), sel.from, sel.to, mode, gStart, span);
-    if (app.project.lyrics === before) return;
+    const { text, info } = L.retime(before, timingOf(), sel.from, sel.to, mode, gStart, span, { ripple });
+    const notes = [];
+    if (info.skippedLocked) notes.push(`${info.skippedLocked} locked word(s) kept in place – unlock them to re-time`);
+    if (mode === 'lock' || mode === 'unlock') notes.push(info.changed ? `${info.changed} word(s) ${mode}ed` : `already ${mode}ed`);
+    if (info.rippled) {
+      notes.push(`${info.rippled} following word(s) shifted ${info.delta > 0 ? '+' : ''}${+info.delta.toFixed(2)} counts` +
+        (info.stoppedAt ? `, up to locked “${info.stoppedAt.text}”` : ''));
+    }
+    if (info.collision) notes.push(`⚠ shifted words now reach the locked word “${info.stoppedAt.text}”`);
+    if (notes.length) toast(notes.join(' · '), info.collision ? 'warn' : 'info', info.collision ? 6000 : 3500);
+    if (text === before) return;
+    app.project.lyrics = text;
     app.project.touch('lyrics');
   }
 
@@ -396,6 +422,8 @@ CH.lyricsView = (() => {
       h('option', { value: 'hold' }, 'Hold – keep start positions, last word held until N counts'));
     const spanIn = h('input', { type: 'number', min: 0.25, step: 0.25, value: curSpan, class: 'num' });
     const spanField = h('label.field', h('span', 'N – length in counts (may continue into the next lines / sections)'), spanIn);
+    const rippleIn = h('input', { type: 'checkbox', checked: rippleOn() });
+    const locked = ws.filter((w) => w.locked).length;
     const preview = h('div.muted.small');
     const update = () => {
       spanField.style.display = mode.value === 'move' ? 'none' : '';
@@ -414,16 +442,19 @@ CH.lyricsView = (() => {
       title: 'Timing of “' + truncate(sel.quote, 40) + '”',
       body: h('div.form',
         h('p.muted.small', `${ws.length} word(s). Counts can be fractional: .5 = “&”, .25 / .75 = “e” / “a”. The target can be in any line or section.`),
+        locked ? h('p.warn.small', `🔒 ${locked} of them are locked and will stay where they are.`) : null,
         h('label.field', h('span', 'What to do'), mode),
         h('label.field', h('span', 'Start in line'), rowSel),
         h('label.field', h('span', 'Start on count'), beatIn),
-        spanField, preview),
+        spanField,
+        h('label.small', rippleIn, ' ⇉ Following words follow the shift (ripple) – up to the next locked word'),
+        preview),
       buttons: [{ label: 'Remove timing', value: 'reset' }, { label: 'Cancel', value: null }, { label: 'Apply', primary: true, value: 'apply' }],
     });
     if (!res) return;
     if (res === 'reset') return applyRetime(sel, 'reset');
     const g = L.globalBeat(m, +rowSel.value, Math.max(1, +beatIn.value || 1));
-    applyRetime(sel, mode.value, g, Math.max(0.25, +spanIn.value || 1));
+    applyRetime(sel, mode.value, g, Math.max(0.25, +spanIn.value || 1), rippleIn.checked);
   }
 
   function onDragStart(e) {
@@ -441,10 +472,8 @@ CH.lyricsView = (() => {
     const c = e.target.closest && e.target.closest('.count, .wcell');
     if (!c) return null;
     const row = c.closest('.lrow');
-    const grid = c.parentElement;
-    const idx = Array.prototype.indexOf.call(grid.children, c);
     const r = app.model.rows[+row.dataset.row];
-    return { el: c, row: r, beat: (idx % r.beats) + 1 };
+    return { el: c, row: r, beat: c.dataset.beat ? +c.dataset.beat : +c.dataset.col + 1 };
   }
   function onDragOver(e) {
     if (!e.dataTransfer.types.includes('application/x-choreo-word')) return;
@@ -465,9 +494,9 @@ CH.lyricsView = (() => {
     if (!t) return;
     const l = app.model.lines[line], w = l && l.words[word];
     if (!w) return;
-    const spec = L.specAt(app.model, l, L.globalBeat(app.model, t.row.index, t.beat), w.durSpec);
-    app.project.lyrics = L.setWordTiming(app.project.lyrics, [{ line, word, spec }]);
-    app.project.touch('lyrics');
+    if (w.locked) { toast(`“${w.text}” is locked 🔒 – select it and unlock it first`, 'warn'); return; }
+    const at = { line, word };
+    applyRetime({ from: at, to: at }, 'move', L.globalBeat(app.model, t.row.index, t.beat));
     if (t.row.index !== l.row) toast(`“${w.text}” placed outside its own line`, 'info', 2000);
   }
 
