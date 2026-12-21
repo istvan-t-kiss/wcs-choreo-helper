@@ -46,7 +46,7 @@ Keyboard shortcuts: `Space` play/pause · `t` tap tempo · `Ctrl/Cmd+S` save a v
 [Intro | lines=2]                 ← instrumental intro, 2 lines of 8 counts
 
 [Verse 1]
-{1}City lights are {5}humming      ← {n} pins a word to count n (drag & drop does this for you)
+{1}City lights are {5}humming      ← {n} pins a word to count n (Alt+drag does this for you)
 Underneath my window pane
                                    ← a blank line starts a new verse
 [Bridge | meter=3/4 beats=6 verse=2 bpm=90]
@@ -55,6 +55,38 @@ Underneath my window pane
 …
 [Outro | lines=4]
 ```
+
+### Word timing markers
+
+| marker          | meaning                                                                           |
+|-----------------|-----------------------------------------------------------------------------------|
+| `{3}word`       | word starts on count 3 of its line; `{3.5}` = "3&", `{3.25}` / `{3.75}` = "e" / "a" |
+| `{+1:3}word`    | word starts on count 3 of the **next** row (`-1` = previous, `+2` …). Rows are counted across verses and sections, so a word can be placed anywhere: pickups into the previous line, words spilling over a section border |
+| `{3~4}word`     | starts on count 3 and is **held for 4 counts** (melisma)                          |
+| `{~2}word`      | held for 2 counts, start flows automatically                                      |
+
+Words without a marker flow evenly between the pinned ones; held words push the following
+words back.
+
+You rarely need to type markers. **Select any words in the lyrics, even across lines and
+sections,** and the popup offers these actions:
+
+- **⇥ Move to count**: click the count where the phrase should start. The words keep their
+  spacing. Clicking the right half of a count box means "&".
+- **↔ Stretch to count**: click the count where the phrase should end. The words are spread
+  over that span and held, which marks them as a melisma.
+- **⏱ Timing…**: set the start line and count precisely, and choose *move*, *spread evenly over
+  N counts*, *stretch (melisma) over N counts* or *hold* (keep the starts and hold up to N counts).
+- **↺**: remove the manual timing from the selection.
+
+A single word can also be moved with **Alt+drag** onto any count, in any line or section. A plain mouse drag always selects text.
+
+How held words (melismas) look: the word is shown in an *italic, coloured font with a ⌒ mark*.
+A hatched band runs under the counts it's held over, and those count boxes are tinted. If the
+hold runs into the next lines or sections, the band continues there with "⌒ word". Words shown
+outside their own lyrics line get a dashed outline.
+
+### Section options
 
 | option   | meaning                                                   |
 |----------|-----------------------------------------------------------|

@@ -230,7 +230,7 @@ Through the static and the rain
 Send me your midnight signals
 Every pulse a little louder
 Send me your midnight signals
-I'm dancing on the wire
+I'm dancing on the {5~4}wire
 
 [Verse 2]
 Neon letters flicker
