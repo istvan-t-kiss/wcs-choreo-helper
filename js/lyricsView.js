@@ -49,6 +49,12 @@ CH.lyricsView = (() => {
     editor.addEventListener('input', onEdit);
 
     content.addEventListener('mouseup', onMouseUp);
+    // pane resized (window, splitter): re-stack words on their lanes
+    if (window.ResizeObserver) {
+      let lastW = 0;
+      const relayout = debounce(layoutLanes, 60);
+      new ResizeObserver(() => { if (content.clientWidth !== lastW) { lastW = content.clientWidth; relayout(); } }).observe(content);
+    }
     content.addEventListener('click', onClick);
     // words are draggable only while Alt is held, so a normal mouse drag selects text
     content.addEventListener('mousedown', (e) => {
@@ -136,6 +142,7 @@ CH.lyricsView = (() => {
     if (editMode) return;
     const model = app.model;
     const idx = linkIndex();
+    const maxBeats = Math.max(1, ...model.rows.map((r) => r.beats)); // one count = same width everywhere
     const frag = document.createDocumentFragment();
     if (!app.project.lyrics.trim()) {
       frag.appendChild(h('div.empty',
@@ -164,13 +171,14 @@ CH.lyricsView = (() => {
         if (v.hidden) continue;
         if (s.body && v.rep === 0) bodyVerseNo++;
         const vEl = h('div.verse', h('div.verse-label', s.body ? `Verse ${bodyVerseNo}` : `${s.name} ${s.verses.length > 1 ? v.index + 1 : ''}`, v.rep ? ` (repeat ${v.rep + 1})` : ''));
-        for (const r of v.rows) vEl.appendChild(renderRow(r, idx));
+        for (const r of v.rows) vEl.appendChild(renderRow(r, idx, maxBeats));
         sec.appendChild(vEl);
       }
       frag.appendChild(sec);
     }
     content.innerHTML = '';
     content.appendChild(frag);
+    layoutLanes();
     lastNow = null;
     if (selection && selection.from) markSelection();
   }
@@ -185,40 +193,59 @@ CH.lyricsView = (() => {
     if (ghost) return h('span.w.ghost' + (w.dur ? '.melisma' : ''), w.text);
     const ids = idx.words.get(w.line + ':' + w.idx);
     const cls = '.w' + (w.explicit ? '.pinned' : '') + (w.dur ? '.melisma' : '') + (w.moved ? '.moved' : '') + (w.locked ? '.locked' : '') +
+      (w.adjusted ? '.adjusted' : '') + (w.conflict ? '.conflict' : '') +
       (ids ? '.linked' : '') + (ids && ids.length > 1 ? '.multi' : '');
-    const timing = (w.locked ? '🔒 locked on ' : '') + `count ${beatLabel(w.beat)}` + (w.dur ? `, held ${+w.dur.toFixed(2)} counts (melisma)` : '') +
+    const timing = (w.conflict ? '⚠ collides with another locked word – unlock one of them\n' : '') +
+      (w.adjusted ? `↷ ${w.squeezed ? 'squeezed' : 'moved'} so it does not overlap (its marker says count ${beatLabel(w.rawG - app.model.rows[L.rowIndexAt(app.model.rows, w.rawG)].startBeat + 1)}) – any timing edit writes the fixed position\n` : '') +
+      (w.locked ? '🔒 locked on ' : '') + `count ${beatLabel(w.beat)}` + (w.dur ? `, held ${+w.dur.toFixed(2)} counts (melisma)` : '') +
       (w.moved ? `, placed outside its own line (lyrics line ${w.line + 1})` : '') + (w.time != null ? ` @ ${fmtTime(w.time, 2)}` : '');
     return h('span' + cls, {
       dataset: { l: w.line, w: w.idx, ideas: ids ? ids.join(',') : '' },
-      style: w.beat % 1 > 0.01 ? { marginLeft: Math.min(70, (w.beat % 1) * 100) + '%' } : null,
       title: (ids ? `${ids.length} linked idea(s) – click to show\n` : '') + timing + '\nAlt+drag onto any count to move it · select words for more timing options',
     }, w.text);
   }
 
-  function renderRow(r, idx) {
+  /*
+   * Row layout: the counts are a fixed ruler – every count has the same width in the whole song
+   * (a row is B / maxBeats of the full width). Words and held-word bands are positioned at their
+   * exact (fractional) beat on top of it and never change the width of a count; words that do
+   * not fit side by side are stacked on extra text lanes (see layoutLanes).
+   */
+  function renderRow(r, idx, maxBeats) {
     const B = r.beats;
     const model = app.model;
-    const grid = h('div.lgrid', { style: { gridTemplateColumns: `repeat(${B}, minmax(min-content, 1fr))` } });
-    const col = (beat) => Math.min(B - 1, Math.max(0, Math.floor(beat + 1e-6) - 1));
-    // words placed in this row (they may come from other lines / sections)
-    const cols = Array.from({ length: B }, () => []);
-    const own = r.rep === 0 ? (model.rowWords.get(r.index) || []) : [];
-    for (const w of own) cols[col(w.beat)].push(wordSpan(w, idx), ' ');
-    // repeated sections show the words of the first pass as ghosts
-    if (r.rep > 0 && r.line) for (const w of r.line.words) if (w.row === r.line.row) cols[col(w.beat)].push(wordSpan(w, idx, true), ' ');
-    cols.forEach((ws, i) => grid.appendChild(h('div.wcell' + (i % r.beatsPerBar === 0 ? '.bar' : ''), { style: { gridRow: 1, gridColumn: i + 1 }, dataset: { col: i } }, ws)));
-    // held words (melisma) – a band under the words, continuing across rows / sections
+    const pct = (beats) => (beats / B) * 100 + '%';
+    const own = model.rowWords.get(r.index) || [];
+    const ghosts = r.rep > 0 && r.line ? r.line.words.filter((w) => w.row === r.line.row) : [];
+    const bands = model.bands.get(r.index) || [];
+    const bar = r.beatsPerBar;
+    // words: absolute, at their beat, over a faint beat / bar grid
+    const wl = h('div.wlayer', {
+      style: {
+        backgroundImage: 'linear-gradient(to right, var(--bar) 1px, transparent 1px), linear-gradient(to right, var(--grid) 1px, transparent 1px)',
+        backgroundSize: `${pct(bar)} 100%, ${pct(1)} 100%`,
+      },
+    });
+    // repeated sections also show the words of the first pass as ghosts
+    const words = [...own.map((w) => [w, false]), ...ghosts.map((w) => [w, true])].sort((a, b) => a[0].beat - b[0].beat);
+    for (const [w, ghost] of words) {
+      const s = wordSpan(w, idx, ghost);
+      s.style.left = pct(Math.max(0, w.beat - 1));
+      wl.appendChild(s);
+    }
+    // held words (melisma): bands at exact fractional start / end, continuing across rows / sections
     const held = new Set();
-    const bands = r.rep === 0 ? (model.bands.get(r.index) || []) : [];
+    const bl = bands.length ? h('div.blayer') : null;
     for (const b of bands) {
-      for (let c = b.from; c < b.to; c++) held.add(c);
-      grid.appendChild(h('div.mel' + (b.first ? '.first' : '.cont') + (b.last ? '.last' : ''), {
-        style: { gridRow: 2, gridColumn: `${b.from + 1} / ${b.to + 1}` },
+      for (let c = Math.floor(b.fa + 1e-6); c < b.fb - 1e-6; c++) held.add(c);
+      bl.appendChild(h('div.mel' + (b.first ? '.first' : '.cont') + (b.last ? '.last' : ''), {
+        style: { left: pct(b.fa), width: pct(Math.max(0.05, b.fb - b.fa)) },
         title: `“${b.word.text}” held for ${+b.word.dur.toFixed(2)} counts`,
         dataset: { l: b.word.line, w: b.word.idx },
       }, b.first ? '' : '⌒ ' + b.word.text));
     }
-    // counts
+    // counts: all the same width
+    const grid = h('div.lgrid', { style: { gridTemplateColumns: `repeat(${B}, minmax(0, 1fr))` } });
     for (let i = 0; i < B; i++) {
       const t = r.start != null ? r.start + i * r.beatDur : null;
       let linked = null;
@@ -228,19 +255,42 @@ CH.lyricsView = (() => {
       }
       const label = r.countStyle === 'bar' ? (i % r.beatsPerBar) + 1 : i + 1;
       grid.appendChild(h('div.count' + (i % r.beatsPerBar === 0 ? '.bar' : '') + (linked ? '.tlinked' : '') + (held.has(i) ? '.held' : ''), {
-        style: { gridRow: 3, gridColumn: i + 1 },
         dataset: { row: r.index, beat: i + 1, t: t != null ? t : '', ideas: linked ? linked.join(',') : '' },
         title: (t != null ? fmtTime(t, 2) + ' – click to play from here, shift+click to select a time range' : 'Set the BPM to enable timing') + (linked ? `\n${linked.length} idea(s) at this time` : ''),
       }, String(label)));
     }
     const hasPins = r.line && (r.line.shift || r.line.words.some((w) => w.explicit && !w.locked));
     const shift = r.line && r.rep === 0 && r.line.shift;
-    return h('div.lrow' + (own.length || (r.rep > 0 && r.line) ? '' : '.empty'), { dataset: { row: r.index } },
+    return h('div.lrow' + (words.length ? '' : '.empty'), { dataset: { row: r.index } },
       h('div.lgutter',
         r.start != null ? h('button.time-btn.small', { dataset: { seek: r.start }, title: 'Play from this line' }, fmtTime(r.start)) : h('span.muted.small', '#' + (r.index + 1)),
         shift ? h('span.shift-badge', { title: `This lyrics line is shifted by ${shift > 0 ? '+' : ''}${+shift.toFixed(2)} counts (ripple) – locked words are not affected` }, (shift > 0 ? '⇉+' : '⇇') + +shift.toFixed(2)) : null,
         hasPins && r.rep === 0 ? h('button.icon.ghost.small', { title: 'Reset word timing of this lyrics line (locked words are kept)', dataset: { reset: r.line.n } }, '↺') : null),
-      grid);
+      h('div.lbody', { style: { width: (B / maxBeats) * 100 + '%' }, dataset: { beats: B } }, wl, bl, grid));
+  }
+
+  /** Stack words that would touch each other onto separate text lanes (measured after render;
+   *  all reads first, then all writes, to avoid layout thrashing). */
+  function layoutLanes() {
+    const layers = $$('.wlayer', content);
+    const measured = layers.map((layer) => {
+      const W = layer.clientWidth;
+      return Array.from(layer.children).map((s) => ({ s, x: (parseFloat(s.style.left) / 100) * W, w: s.offsetWidth, h: s.offsetHeight }));
+    });
+    layers.forEach((layer, k) => {
+      const items = measured[k];
+      const ends = [];
+      let lh = 0;
+      for (const it of items) {
+        let lane = ends.findIndex((e) => e + 3 <= it.x);
+        if (lane < 0) { lane = ends.length; ends.push(0); }
+        ends[lane] = it.x + it.w;
+        it.lane = lane;
+        lh = Math.max(lh, it.h);
+      }
+      for (const it of items) it.s.style.top = it.lane * lh + 'px';
+      layer.style.height = items.length ? ends.length * lh + 'px' : '';
+    });
   }
 
   // ---------- interaction ----------
@@ -304,6 +354,7 @@ CH.lyricsView = (() => {
       selection.from ? h('div.row',
         h('button.small', { title: 'Then click the count where the selection should start (right half of a count = “&”)', on: { click: () => { const s = selection; hidePopover(); startPick('move', s); } } }, '⇥ Move to count'),
         h('button.small', { title: 'Then click the count where the selection should end – the words are held (melisma) until there', on: { click: () => { const s = selection; hidePopover(); startPick('stretch', s); } } }, '↔ Stretch to count'),
+        h('button.small', { title: 'Then click the count where the selection should end – the phrase is squeezed (or expanded) in time, keeping its rhythm and holds', on: { click: () => { const s = selection; hidePopover(); startPick('squeeze', s); } } }, '⇲ Squeeze to count'),
         h('button.small', { title: 'Precise timing: start count, spread, hold', on: { click: () => { const s = selection; hidePopover(); timingDialog(s); } } }, '⏱ Timing…'),
         h('button.small.ghost', { title: 'Remove manual timing of the selected words (locked words are kept)', on: { click: () => { const s = selection; hidePopover(); applyRetime(s, 'reset'); } } }, '↺'),
         (() => {
@@ -353,8 +404,12 @@ CH.lyricsView = (() => {
       notes.push(`${info.rippled} following word(s) shifted ${info.delta > 0 ? '+' : ''}${+info.delta.toFixed(2)} counts` +
         (info.stoppedAt ? `, up to locked “${info.stoppedAt.text}”` : ''));
     }
-    if (info.collision) notes.push(`⚠ shifted words now reach the locked word “${info.stoppedAt.text}”`);
-    if (notes.length) toast(notes.join(' · '), info.collision ? 'warn' : 'info', info.collision ? 6000 : 3500);
+    if (mode === 'squeeze' && info.factor) notes.push(`squeezed to ${Math.round(info.factor * 100)}% of its length`);
+    if (info.squeezedBeforeLock) notes.push(`${info.squeezedBeforeLock} word(s) squeezed to fit before locked “${info.stoppedAt.text}”`);
+    if (info.adjusted) notes.push(`${info.adjusted} word(s) ${info.squeezed ? 'squeezed' : 'moved'} so that no words overlap`);
+    if (info.conflicts) notes.push(`⚠ ${info.conflicts} locked words collide with each other – unlock one of them`);
+    const warn = info.conflicts > 0;
+    if (notes.length) toast(notes.join(' · '), warn ? 'warn' : 'info', warn ? 6000 : 4000);
     if (text === before) return;
     app.project.lyrics = text;
     app.project.touch('lyrics');
@@ -373,7 +428,9 @@ CH.lyricsView = (() => {
     const what = '“' + truncate(sel.quote, 30) + '”';
     root.classList.add('picking');
     root.insertBefore(h('div#pick-bar',
-      h('span', mode === 'move' ? `Click the count where ${what} should start` : `Click the count where ${what} should end (held / melisma)`),
+      h('span', mode === 'move' ? `Click the count where ${what} should start`
+        : mode === 'squeeze' ? `Click the count where ${what} should end (squeezed / expanded, rhythm kept)`
+          : `Click the count where ${what} should end (held / melisma)`),
       h('span.muted.small', ' · right half of a count = “&” · Esc to cancel'),
       h('button.small.ghost', { on: { click: cancelPick } }, 'Cancel')), content);
   }
@@ -394,9 +451,10 @@ CH.lyricsView = (() => {
     if (!ws.length) return;
     if (mode === 'move') applyRetime(sel, 'move', g);
     else {
-      const start = ws[0].g, end = g + (c.beat % 1 ? 0.5 : 1); // up to the end of the clicked count
+      const free = ws.filter((w) => !w.locked);
+      const start = (free[0] || ws[0]).g, end = g + (c.beat % 1 ? 0.5 : 1); // up to the end of the clicked count
       if (end - start < 0.25) return toast('Click a count after the start of the selection', 'warn');
-      applyRetime(sel, 'stretch', start, end - start);
+      applyRetime(sel, mode, mode === 'squeeze' ? null : start, end - start);
     }
   }
 
@@ -419,6 +477,7 @@ CH.lyricsView = (() => {
       h('option', { value: 'move' }, 'Move – keep the spacing between the words'),
       h('option', { value: 'spread' }, 'Spread the words evenly over N counts'),
       h('option', { value: 'stretch' }, 'Stretch – hold the words over N counts (melisma)'),
+      h('option', { value: 'squeeze' }, 'Squeeze / expand – keep the rhythm, fit the phrase into N counts'),
       h('option', { value: 'hold' }, 'Hold – keep start positions, last word held until N counts'));
     const spanIn = h('input', { type: 'number', min: 0.25, step: 0.25, value: curSpan, class: 'num' });
     const spanField = h('label.field', h('span', 'N – length in counts (may continue into the next lines / sections)'), spanIn);
@@ -468,12 +527,16 @@ CH.lyricsView = (() => {
     const off = () => { content.classList.remove('dragging-word'); w.draggable = false; w.removeEventListener('dragend', off); };
     w.addEventListener('dragend', off);
   }
+  /** beat under the pointer, from its x position on the row's ruler (snaps to ½ counts = "&") */
   function dropTarget(e) {
-    const c = e.target.closest && e.target.closest('.count, .wcell');
-    if (!c) return null;
-    const row = c.closest('.lrow');
+    const body = e.target.closest && e.target.closest('.lbody');
+    if (!body) return null;
+    const row = body.closest('.lrow');
     const r = app.model.rows[+row.dataset.row];
-    return { el: c, row: r, beat: c.dataset.beat ? +c.dataset.beat : +c.dataset.col + 1 };
+    const rect = body.getBoundingClientRect();
+    const x = Math.min(Math.max(0, e.clientX - rect.left), rect.width - 1);
+    const beat = Math.floor((x / rect.width) * r.beats * 2) / 2 + 1;
+    return { el: body.querySelectorAll('.count')[Math.floor(beat) - 1], row: r, beat };
   }
   function onDragOver(e) {
     if (!e.dataTransfer.types.includes('application/x-choreo-word')) return;

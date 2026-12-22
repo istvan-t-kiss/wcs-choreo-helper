@@ -24,6 +24,9 @@ CH.lyrics = (() => {
   const HEADER = /^\s*\[([^\]]*)\]\s*$/;
   const MARK = /^\{(?:([+-]?\d+):)?(\d+(?:\.\d+)?)?(?:~(\d+(?:\.\d+)?))?(!)?\}(.*)$/;
   const SHIFT = /^\{@([+-]?\d+(?:\.\d+)?)\}$/;
+  const MIN_GAP = 0.125; // smallest distance between two word starts (counts)
+  const TOL = 0.011;     // tolerance (pins are stored with 2 decimals)
+  const PUSH_GAP = 0.5;  // preferred spacing for words that had to be pushed aside ("&")
 
   const KINDS = [
     ['intro', /^intro/i], ['outro', /^(outro|ending|coda)/i], ['prechorus', /^pre-?chorus/i],
@@ -144,7 +147,9 @@ CH.lyrics = (() => {
         let pB = next < n ? words[next].g : end;
         let s, u;
         if (prev < 0) {
-          s = Math.min(start, pB - W);
+          // words before the first pin: start at the line start – or earlier only if that pin
+          // itself sits before the line (pickup); more words than counts just get closer together
+          s = next < n ? Math.min(start, pB - W) : start;
           u = (pB - s) / W;
         } else {
           const A = words[prev];
@@ -165,14 +170,60 @@ CH.lyrics = (() => {
       prev = next;
     }
     for (const w of words) {
-      w.g = Math.min(Math.max(w.g, 0), total - 0.01);
+      w.g = Math.min(Math.max(w.g, 0), total - MIN_GAP);
       w.dur = w.durSpec || null;
-      const r = rows[rowIndexAt(rows, w.g)];
-      w.row = r.index;
-      w.beat = w.g - r.startBeat + 1;
-      w.time = r.start != null ? r.start + (w.beat - 1) * r.beatDur : null;
-      w.moved = w.row !== line.row;
     }
+  }
+
+  /** time a word occupies: its hold, or at least the minimal gap to the next word */
+  const occ = (w) => Math.max(w.dur || 0, MIN_GAP);
+
+  /**
+   * Words never overlap: in lyric order every word starts at or after the end of the previous
+   * one (end = start + hold, or + MIN_GAP). Locked words are fixed and split the song into
+   * segments; inside a segment words are
+   *   1. pushed forward as little as needed,
+   *   2. pulled back if that runs into the next locked word / the end of the song,
+   *   3. squeezed proportionally (holds too) if there still is not enough room.
+   * w.rawG keeps the position before resolving; w.adjusted / w.squeezed / w.conflict flag changes.
+   */
+  function resolveOverlaps(lines, total) {
+    const all = [];
+    for (const l of lines) for (const w of l.words) { w.rawG = w.g; w.rawDur = w.dur; w.adjusted = w.squeezed = w.conflict = false; all.push(w); }
+    const fit = (seg, a, b) => {
+      if (!seg.length) return;
+      // 1. push overlapping words forward; a pushed word lands at least on the "&" after the
+      //    previous word (readable), unless that does not fit before b – then as tight as needed
+      for (const gap of [PUSH_GAP, MIN_GAP]) {
+        seg.forEach((w) => { w.g = w.rawG; });
+        let cur = a, soft = a;
+        for (const w of seg) {
+          if (w.g < cur - TOL) w.g = Math.max(cur, soft);
+          cur = w.g + occ(w);
+          soft = w.g + Math.max(w.dur || 0, gap);
+        }
+        if (cur <= b + TOL) return;
+      }
+      let cur;
+      cur = b;
+      for (let k = seg.length - 1; k >= 0; k--) { const w = seg[k]; if (w.g + occ(w) > cur + TOL) w.g = cur - occ(w); cur = w.g; }
+      if (seg[0].g >= a - TOL) return;
+      const need = seg.reduce((s, w) => s + occ(w), 0);
+      const f = Math.max(0, (b - a) / need);
+      let c = a;
+      for (const w of seg) { const o = occ(w); w.g = c; if (w.dur) w.dur *= f; w.squeezed = true; c += o * f; }
+    };
+    let seg = [], a = 0, prevLock = null;
+    for (const w of all) {
+      if (!w.locked) { seg.push(w); continue; }
+      fit(seg, a, w.g);
+      seg = [];
+      if (prevLock && w.g < prevLock.g + occ(prevLock) - TOL) w.conflict = prevLock.conflict = true; // two locks collide
+      a = Math.max(a, w.g + occ(w));
+      prevLock = w;
+    }
+    fit(seg, a, total);
+    for (const w of all) w.adjusted = Math.abs(w.g - w.rawG) > TOL || (w.dur || 0) !== (w.rawDur || 0);
   }
 
   /**
@@ -269,9 +320,16 @@ CH.lyrics = (() => {
     const bands = new Map();    // row index -> held-word (melisma) segments
     const push = (map, k, v) => { if (!map.has(k)) map.set(k, []); map.get(k).push(v); };
     if (rows.length) {
+      const total = beatCursor;
+      for (const line of lines) placeLine(line, rows);
+      resolveOverlaps(lines, total);
       for (const line of lines) {
-        placeLine(line, rows);
         for (const w of line.words) {
+          const r = rows[rowIndexAt(rows, w.g)];
+          w.row = r.index;
+          w.beat = w.g - r.startBeat + 1;
+          w.time = r.start != null ? r.start + (w.beat - 1) * r.beatDur : null;
+          w.moved = w.row !== line.row;
           push(rowWords, w.row, w);
           if (!w.dur) continue;
           const gEnd = w.g + w.dur;
@@ -279,7 +337,7 @@ CH.lyrics = (() => {
             const r = rows[ri];
             const a = Math.max(w.g, r.startBeat), b = Math.min(gEnd, r.startBeat + r.beats);
             push(bands, ri, {
-              word: w, from: Math.floor(a - r.startBeat + 1e-6), to: Math.max(Math.ceil(b - r.startBeat - 1e-6), Math.floor(a - r.startBeat + 1e-6) + 1),
+              word: w, fa: a - r.startBeat, fb: b - r.startBeat, from: Math.floor(a - r.startBeat + 1e-6), to: Math.max(Math.ceil(b - r.startBeat - 1e-6), Math.floor(a - r.startBeat + 1e-6) + 1),
               first: ri === w.row, last: gEnd <= r.startBeat + r.beats + 1e-6,
             });
           }
@@ -361,47 +419,59 @@ CH.lyrics = (() => {
    *  mode 'move'    – shift the whole phrase so its first word starts at gStart (keeps spacing & holds)
    *  mode 'spread'  – spread the words evenly over `span` counts starting at gStart
    *  mode 'stretch' – like spread, but every word is held for its share (melisma)
+   *  mode 'squeeze' – scale the phrase in time so it lasts `span` counts from gStart (default: where
+   *                   it starts now), keeping its rhythm – spacing and holds shrink (or grow) proportionally
    *  mode 'hold'    – keep positions, hold the selection for `span` counts in total
    *  mode 'reset'   – remove the markers (words flow automatically again)
    *  mode 'lock'    – lock the words on their current beats
    *  mode 'unlock'  – unlock them (they stay where they are, as normal pins)
    * Locked words in the selection are never re-timed (only 'unlock' touches them).
    * opts.ripple: when the end of the selection moves by Δ counts, all following words move by Δ
-   * as well – up to the next locked word, which stays put (and everything after it).
-   * Returns {text, info:{changed, skippedLocked, delta, rippled, stoppedAt}}.
+   * as well – up to the next locked word, which stays put (and everything after it). If the
+   * shifted words would run into that locked word, they are squeezed to fit in front of it.
+   * Words never overlap: after the edit, positions adjusted by the overlap resolver are written
+   * back as markers, so lyrics.txt always matches what is displayed.
+   * Returns {text, info:{changed, skippedLocked, delta, rippled, stoppedAt, squeezed, adjusted, conflicts}}.
    */
   function retime(text, timing, from, to, mode, gStart, span, opts = {}) {
     const model = parse(text, timing);
     const all = wordsIn(model, from, to);
-    const info = { changed: 0, skippedLocked: 0, delta: 0, rippled: 0, stoppedAt: null };
+    const info = { changed: 0, skippedLocked: 0, delta: 0, rippled: 0, stoppedAt: null, squeezed: 0, adjusted: 0, conflicts: 0 };
     if (!all.length) return { text, info };
     const lineOf = (w) => model.lines[w.line];
     const edits = [];
     const put = (w, spec) => { edits.push({ line: w.line, word: w.idx, spec }); info.changed++; };
     if (mode === 'lock' || mode === 'unlock') {
-      for (const w of all) if (w.locked !== (mode === 'lock')) put(w, specAt(model, lineOf(w), w.g, w.durSpec, mode === 'lock'));
-      return { text: edits.length ? setWordTiming(text, edits) : text, info };
+      for (const w of all) if (w.locked !== (mode === 'lock')) put(w, specAt(model, lineOf(w), w.g, w.dur, mode === 'lock'));
+      return finish(text, timing, edits, info);
     }
     const ws = all.filter((w) => !w.locked);
     info.skippedLocked = all.length - ws.length;
     if (!ws.length) return { text, info };
     const n = ws.length;
     const endOf = (g, dur) => g + (dur || 0);
-    const last = ws[n - 1];
-    const oldEnd = endOf(last.g, last.durSpec);
+    const first = ws[0], last = ws[n - 1];
+    const oldEnd = endOf(last.g, last.dur);
     let newEnd = oldEnd;
     if (mode === 'reset') ws.forEach((w) => put(w, null));
     else if (mode === 'move') {
-      const delta = gStart - ws[0].g;
-      ws.forEach((w) => put(w, specAt(model, lineOf(w), w.g + delta, w.durSpec)));
+      const delta = gStart - first.g;
+      ws.forEach((w) => put(w, specAt(model, lineOf(w), w.g + delta, w.dur)));
       newEnd = oldEnd + delta;
     } else if (mode === 'spread' || mode === 'stretch') {
       const step = span / n;
       ws.forEach((w, k) => put(w, specAt(model, lineOf(w), gStart + k * step, mode === 'stretch' ? step : null)));
       newEnd = endOf(gStart + (n - 1) * step, mode === 'stretch' ? step : null);
+    } else if (mode === 'squeeze') {
+      const g0 = first.g, start = gStart != null ? gStart : g0;
+      const length = Math.max(MIN_GAP, last.g + (last.dur || 1) - g0); // a plain last word counts as 1 count
+      const f = Math.max(0.01, span / length);
+      ws.forEach((w) => put(w, specAt(model, lineOf(w), start + (w.g - g0) * f, w.dur ? w.dur * f : null)));
+      newEnd = endOf(start + (last.g - g0) * f, last.dur ? last.dur * f : null);
+      info.factor = f;
     } else if (mode === 'hold') {
       // keep where the words are, make the phrase last `span` counts; the last word takes the rest
-      const startG = ws[0].g, endG = startG + span;
+      const endG = first.g + span;
       ws.forEach((w, k) => {
         const next = k < n - 1 ? ws[k + 1].g : endG;
         put(w, specAt(model, lineOf(w), w.g, Math.max(0.25, next - w.g)));
@@ -410,29 +480,64 @@ CH.lyrics = (() => {
     }
     const delta = info.delta = +(newEnd - oldEnd).toFixed(4);
     if (opts.ripple && mode !== 'reset' && Math.abs(delta) > 1e-3) ripple(model, to, delta, edits, info);
-    return { text: setWordTiming(text, edits), info };
+    return finish(text, timing, edits, info);
   }
 
-  /** shift every word after `after` by delta counts, stopping at the first locked word */
+  /** apply edits, then write back every position the overlap resolver had to adjust */
+  function finish(text, timing, edits, info) {
+    let out = edits.length ? setWordTiming(text, edits) : text;
+    for (let pass = 0; pass < 2; pass++) {
+      const m = parse(out, timing);
+      const fix = [];
+      for (const line of m.lines) for (const w of line.words) {
+        if (w.adjusted && !w.locked) {
+          fix.push({ line: line.n, word: w.idx, spec: specAt(m, line, w.g, w.dur) });
+          if (pass === 0) { info.adjusted++; if (w.squeezed) info.squeezed++; }
+        }
+      }
+      if (pass === 0) info.conflicts = m.lines.reduce((s, l) => s + l.words.filter((w) => w.conflict).length, 0);
+      if (!fix.length) break;
+      out = setWordTiming(out, fix);
+    }
+    return { text: out, info };
+  }
+
+  /**
+   * Shift every word after `after` by delta counts, stopping at the first locked word.
+   * Whole lines get a line shift ({@±n}); partly affected lines get word pins. If the shifted
+   * words would run into the locked word, they are squeezed proportionally to fit before it.
+   */
   function ripple(model, after, delta, edits, info) {
-    let lastEnd = null; // end (start + hold) of the last shifted word, after the shift
-    const track = (w) => { lastEnd = Math.max(lastEnd == null ? -Infinity : lastEnd, w.g + delta + (w.durSpec || 0)); info.rippled++; };
+    const moving = [], wholeLines = [];
+    let lock = null;
     for (const line of model.lines) {
       if (line.n < after.line) continue;
       const rest = line.words.filter((w) => line.n > after.line || w.idx > after.word);
       if (!rest.length) continue;
       const lockAt = rest.findIndex((w) => w.locked);
-      const whole = line.n > after.line && lockAt < 0;
-      if (whole) { edits.push({ line: line.n, shiftBy: delta }); rest.forEach(track); continue; }
-      // partial line: pin the moving words individually
-      const moving = lockAt < 0 ? rest : rest.slice(0, lockAt);
-      for (const w of moving) { edits.push({ line: w.line, word: w.idx, spec: specAt(model, line, w.g + delta, w.durSpec) }); track(w); }
-      if (lockAt >= 0) {
-        const L = info.stoppedAt = rest[lockAt];
-        // shifted words now reach the locked word? (a plain word occupies at least ¼ count)
-        info.collision = lastEnd != null && lastEnd > L.g - 0.25 + 1e-6;
-        return;
+      if (line.n > after.line && lockAt < 0) { wholeLines.push(line); moving.push(...rest); continue; }
+      moving.push(...(lockAt < 0 ? rest : rest.slice(0, lockAt)));
+      if (lockAt >= 0) { lock = rest[lockAt]; break; }
+    }
+    info.rippled = moving.length;
+    info.stoppedAt = lock;
+    if (!moving.length) return;
+    const whole = new Set(wholeLines.map((l) => l.n));
+    const s0 = moving[0].g;
+    const e0 = Math.max(...moving.map((w) => w.g + occ(w)));
+    if (lock && e0 + delta > lock.g + TOL) {
+      // not enough room before the locked word: squeeze the rippled words into the gap
+      const s1 = s0 + delta;
+      const f = Math.max(0, Math.min(1, (lock.g - s1) / Math.max(e0 - s0, MIN_GAP)));
+      for (const w of moving) {
+        edits.push({ line: w.line, word: w.idx, spec: specAt(model, model.lines[w.line], s1 + (w.g - s0) * f, w.dur ? w.dur * f : null) });
       }
+      info.squeezedBeforeLock = moving.length;
+      return;
+    }
+    for (const l of wholeLines) edits.push({ line: l.n, shiftBy: delta });
+    for (const w of moving) {
+      if (!whole.has(w.line)) edits.push({ line: w.line, word: w.idx, spec: specAt(model, model.lines[w.line], w.g + delta, w.dur) });
     }
   }
 

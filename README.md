@@ -77,6 +77,9 @@ sections,** and the popup offers these actions:
   spacing. Clicking the right half of a count box means "&".
 - **↔ Stretch to count**: click the count where the phrase should end. The words are spread
   over that span and held, which marks them as a melisma.
+- **⇲ Squeeze to count**: click the count where the phrase should end. The phrase is scaled in
+  time, so its rhythm and holds shrink (or grow) proportionally to fit. This works to expand a
+  phrase too. The Timing dialog offers the same as *Squeeze / expand … into N counts*.
 - **⏱ Timing…**: set the start line and count precisely, and choose *move*, *spread evenly over
   N counts*, *stretch (melisma) over N counts* or *hold* (keep the starts and hold up to N counts).
 - **↺**: remove the manual timing from the selection.
@@ -87,10 +90,20 @@ sections,** and the popup offers these actions:
 **Ripple (⇉ in the toolbar, on by default; also a checkbox in the Timing dialog).** When a
 selection is moved or stretched by *n* counts, every word after it shifts by the same *n*
 counts, across lines and sections. The ripple stops at the next locked word: the words before
-it move, and the locked word and everything after it stay put. If the shifted words run into the
-locked word, you get a warning. Whole lines are shifted with a single `{@+n}` marker, shown as a
+it move, and the locked word and everything after it stay put. If the shifted words would run into the
+locked word, they are squeezed to fit in front of it. Whole lines are shifted with a single `{@+n}` marker, shown as a
 ⇉ badge next to the line. Re-timing never moves locked words that are inside a selection; you
 get a message telling you which ones were skipped. The ↺ reset buttons keep locked words.
+
+**Words never overlap.** Every word starts no earlier than the end of the word before it: the end
+of its hold, or ⅛ count after its start. If an edit or a hand‑written marker would make words
+overlap, the following words are pushed later just as far as needed. If they would then run
+into a locked word, they are squeezed proportionally to fit in front of it, and holds get
+shorter. A ripple that would hit a locked word squeezes the rippled words into the gap left in
+front of it. After every timing edit the corrected positions are written back to `lyrics.txt`,
+so the file always matches what you see. Words moved by hand‑written markers that haven't been
+written back yet get a dotted orange underline. Two locked words on the same beat can't be
+fixed automatically, so they're shown in red; unlock one of them.
 
 A single word can also be moved with **Alt+drag** onto any count, in any line or section; ripple and locks apply. A plain mouse drag always selects text.
 
@@ -98,6 +111,12 @@ How held words (melismas) look: the word is shown in an *italic, coloured font w
 A hatched band runs under the counts it's held over, and those count boxes are tinted. If the
 hold runs into the next lines or sections, the band continues there with "⌒ word". Words shown
 outside their own lyrics line get a dashed outline.
+
+**Counts are a fixed ruler.** Every count box has the same width throughout the song, and a
+6‑count line is simply shorter than an 8‑count line. Words and held‑word bands are placed at
+their exact, possibly fractional, position on the ruler. Changing word timing never widens or
+narrows a count. When words are too close for their text to fit side by side, they're stacked
+on an extra text line.
 
 ### Section options
 
