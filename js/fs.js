@@ -146,6 +146,9 @@ CH.fs = (() => {
     constructor(kind, name, pfs) { this.kind = kind; this.name = name; this.fs = pfs; }
     get gitFs() { return this.fs; }
     async exists(p) { try { await this.fs.stat(p); return true; } catch (_) { return false; } }
+    /** persist pending changes (browser storage saves its directory index lazily – a reload
+     *  right after writing would lose new files); no-op for real folders */
+    async flush() { if (this.fs.flush) await this.fs.flush(); }
     async mkdirp(p) {
       let acc = '';
       for (const s of parts(p)) {

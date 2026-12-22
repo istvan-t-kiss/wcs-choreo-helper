@@ -115,7 +115,9 @@ CH.Vcs = (() => {
         else await git.add({ ...this.base, filepath });
       }
       const a = author();
-      return git.commit({ ...this.base, message, author: a, committer: a });
+      const oid = await git.commit({ ...this.base, message, author: a, committer: a });
+      await this.ws.flush();
+      return oid;
     }
 
     async hasCommits() {
@@ -171,7 +173,9 @@ CH.Vcs = (() => {
       await this.commitAll('Autosave before restore');
       await git.checkout({ ...this.base, ref: oid, force: true, noUpdateHead: true });
       this.cache = {};
-      return this.commitAll(`Restore: ${label || oid.slice(0, 7)}`);
+      const oid2 = await this.commitAll(`Restore: ${label || oid.slice(0, 7)}`);
+      await this.ws.flush();
+      return oid2;
     }
 
     async fork(oid, name) {
@@ -179,15 +183,17 @@ CH.Vcs = (() => {
       await git.branch({ ...this.base, ref: name, object: oid });
       await git.checkout({ ...this.base, ref: name, force: true });
       this.cache = {};
+      await this.ws.flush();
     }
 
     async switchTo(name) {
       await this.commitAll('Autosave before switching variant');
       await git.checkout({ ...this.base, ref: name, force: true });
       this.cache = {};
+      await this.ws.flush();
     }
 
-    async deleteBranch(name) { await git.deleteBranch({ ...this.base, ref: name }); }
+    async deleteBranch(name) { await git.deleteBranch({ ...this.base, ref: name }); await this.ws.flush(); }
     async renameBranch(oldName, newName) { await git.renameBranch({ ...this.base, oldref: oldName, ref: newName }); }
 
     /** Merge branch `theirs` into the current branch. Conflicts are resolved field-by-field
@@ -204,6 +210,7 @@ CH.Vcs = (() => {
       });
       await git.checkout({ ...this.base, ref: ours, force: true });
       this.cache = {};
+      await this.ws.flush();
       return { ...res, report };
     }
   }

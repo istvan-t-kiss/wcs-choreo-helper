@@ -79,6 +79,7 @@ CH.Project = (() => {
       const files = this.serialize();
       try {
         for (const [name, txt] of Object.entries(files)) await this.ws.writeText(this.path(name), txt);
+        await this.ws.flush();
         this.emit('saved');
       } catch (e) {
         this.dirty = true;
@@ -192,7 +193,7 @@ CH.Project = (() => {
     return p;
   }
 
-  async function remove(ws, id) { await ws.rmrf('/' + id); }
+  async function remove(ws, id) { await ws.rmrf("/" + id); await ws.flush(); }
 
   /** zip a project directory (optionally without .git / large media); `name` = folder in the zip */
   async function exportDir(ws, dir, name, { history = true, large = true } = {}) {
@@ -219,6 +220,7 @@ CH.Project = (() => {
   async function importZipTo(ws, dir, blob) {
     const z = await readZip(blob);
     for (const f of z.entries) await ws.writeBinary((dir || '') + '/' + f.name.slice(z.prefix.length), await f.async('uint8array'));
+    await ws.flush();
     return z;
   }
 
@@ -241,6 +243,7 @@ CH.Project = (() => {
       await dstWs.writeBinary(dst, data);
       onProgress && onProgress(++n, files.length);
     }
+    await dstWs.flush();
     return files.length;
   }
 
