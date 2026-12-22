@@ -290,6 +290,7 @@ CH.lyricsView = (() => {
       h('div.lgutter',
         r.start != null ? h('button.time-btn.small', { dataset: { seek: r.start }, title: 'Play from this line' }, fmtTime(r.start)) : h('span.muted.small', '#' + (r.index + 1)),
         shift ? h('span.shift-badge', { title: `This lyrics line is shifted by ${shift > 0 ? '+' : ''}${+shift.toFixed(2)} counts (ripple) – locked words are not affected` }, (shift > 0 ? '⇉+' : '⇇') + +shift.toFixed(2)) : null,
+        model.tempoMapped && r.start != null ? h('button.tempo-badge', { dataset: { linetempo: r.index }, title: 'Tempo of this line (tempo map) – click to fine-tune it with − / +' }, '♩' + ((60 * r.beats) / (r.end - r.start)).toFixed(1)) : null,
         h('button.icon.ghost.small.add-btn', { title: 'Add lyrics or an annotation to this line (or double-click anywhere on the line at the right count)', dataset: { addrow: r.index } }, '＋'),
         hasPins && r.rep === 0 ? h('button.icon.ghost.small', { title: 'Reset word timing of this lyrics line (locked words are kept)', dataset: { reset: r.line.n } }, '↺') : null),
       h('div.lbody', { style: { width: (B / maxBeats) * 100 + '%' }, dataset: { beats: B } }, wl, bl, grid));
@@ -323,6 +324,8 @@ CH.lyricsView = (() => {
   function onClick(e) {
     const seekBtn = e.target.closest('[data-seek]');
     if (seekBtn) { app.seek(+seekBtn.dataset.seek, true); return; }
+    const tb = e.target.closest('[data-linetempo]');
+    if (tb) { app.tempoDialog({ row: +tb.dataset.linetempo }); return; }
     const addBtn = e.target.closest('[data-addrow]');
     if (addBtn) { itemDialog({ row: +addBtn.dataset.addrow, beat: 1 }); return; }
     const reset = e.target.closest('[data-reset]');

@@ -70,8 +70,21 @@ Keyboard shortcuts: `Space` play/pause · `t` tap tempo · `a` anchor the count 
   - **− / +**: all counts 0.02 s earlier or later.
   - **♩ Tempo… → ⏺ Tap along**: tap `t` on every beat for a while; the taps become anchors for
     that part of the song.
-  - **♩ Tempo…** also lists all anchors with their local tempo. You can edit their times or
-    remove them.
+- **Fine-tune per line.** In **♩ Tempo… → Fine-tune per line**, every line shows when it starts
+  and its tempo. With a tempo map, each lyrics line also has a **♩ tempo badge**; click it to jump
+  to that line in the dialog.
+  - **− / +** makes the line slower or faster by the chosen step (0.1, 0.25, 0.5, 1 or 2 BPM). You
+    can also type an exact tempo.
+  - **◂ ▸** moves where the line starts by 0.02 s, and the line before it adapts.
+  - **Later lines stay in place** (the default): the music after the line keeps its timing, and
+    the next line becomes a little faster or slower to make up for it. Use this when the detection
+    was only off locally.
+  - **Later lines move along**: everything after the line shifts in time and keeps its own tempo.
+    Use this when a whole passage was a bit too fast or too slow.
+  - Tempo changes inside a line are scaled with it. Tuning a line of a steady-tempo song turns the
+    song into a tempo map that changes only that line.
+  - The collapsible **Anchors** list shows the points the map is made of, with their local tempo;
+    you can edit their times or remove them.
 - **Smooth timing.** The count highlight follows a playback clock that is updated on every screen
   frame and follows the player closely. The **Click** metronome is scheduled ahead on the audio
   clock, so it's sample‑accurate. Players report their position only a few times per second, so

@@ -538,7 +538,67 @@
       } finally { progress.remove(); }
     }
 
-    return { anchors, store, setAnchor, anchorNearestNow, anchorCountNow, shiftBeats, nudge, toggleRecord, stopRecord, tap, detect, describe, isRecording: () => !!recording };
+    // ---- per-line fine tuning (edits the tempo map; a steady tempo becomes a map) ----
+    /** anchors including the given counts (added at their current times). The start and the end
+     *  of the song are always pinned too: before the first / after the last anchor the nearest
+     *  segment's tempo continues, so without them an edit would spread over the rest of the song. */
+    function anchorsWith(beats) {
+      const m = app.model, tl = m && m.timeline;
+      const list = anchors();
+      for (const b of [0, m ? m.totalBeats : null, ...beats]) if (b != null && tl && !list.some((a) => a.beat === b)) list.push({ beat: b, time: tl.beatToTime(b) });
+      return list.sort((a, b) => a.beat - b.beat);
+    }
+    const timeOf = (list, b) => list.find((a) => a.beat === b).time;
+
+    /** {start, end, bpm} of a row according to the current timing */
+    function lineInfo(r) {
+      const tl = app.model && app.model.timeline;
+      if (!tl) return null;
+      const start = tl.beatToTime(r.startBeat), end = tl.beatToTime(r.startBeat + r.beats);
+      return { start, end, bpm: (60 * r.beats) / (end - start) };
+    }
+
+    /**
+     * Set the (average) tempo of one line. keep = true: the music after the line stays where it is
+     * – the next line absorbs the change; keep = false: the following lines move along, keeping
+     * their own tempo. Tempo changes inside the line are scaled proportionally.
+     */
+    function setLineTempo(r, bpm, keep = true) {
+      const m = app.model;
+      if (!m || !m.timeline) return toast('Set or detect the tempo first', 'warn');
+      if (!(bpm >= 20 && bpm <= 400)) return toast('Tempo must be between 20 and 400 BPM', 'warn');
+      const s = r.startBeat, e = s + r.beats;
+      const next = m.rows[r.index + 1];
+      let list = anchorsWith([s, e, keep && next ? e + next.beats : null]);
+      const Ts = timeOf(list, s), Te = timeOf(list, e);
+      const D = Te - Ts, D2 = (60 * r.beats) / bpm, f = D2 / D;
+      list = list.map((a) => {
+        if (a.beat > s && a.beat < e) return { beat: a.beat, time: Ts + (a.time - Ts) * f };
+        if (a.beat === e) return { beat: e, time: Ts + D2 };
+        if (a.beat > e && !keep) return { beat: a.beat, time: a.time + (D2 - D) };
+        return a;
+      });
+      if (keep) {
+        const after = list.find((a) => a.beat > e);
+        if (after && Ts + D2 > after.time - 0.08) return toast('That would leave no time for the next line – choose “later lines move along”, or adjust the next line first', 'warn', 6000);
+      }
+      store(list);
+    }
+
+    /** move where a line starts (dt seconds); the previous line and this line absorb it */
+    function nudgeLineStart(r, dt) {
+      const m = app.model;
+      if (!m || !m.timeline) return toast('Set or detect the tempo first', 'warn');
+      const s = r.startBeat, prev = m.rows[r.index - 1];
+      const list = anchorsWith([prev ? prev.startBeat : null, s, s + r.beats]);
+      const i = list.findIndex((a) => a.beat === s);
+      const t = list[i].time + dt;
+      if ((list[i - 1] && t < list[i - 1].time + 0.08) || (list[i + 1] && t > list[i + 1].time - 0.08)) return toast('The line cannot move further', 'warn');
+      list[i] = { beat: s, time: t };
+      store(list);
+    }
+
+    return { anchors, store, setAnchor, anchorNearestNow, anchorCountNow, shiftBeats, nudge, toggleRecord, stopRecord, tap, detect, describe, lineInfo, setLineTempo, nudgeLineStart, isRecording: () => !!recording };
   })();
 
   function timingNow() {
@@ -576,10 +636,57 @@
   }
 
   /** Tempo dialog: overview of the anchors, detection, tap along, shifting */
-  async function tempoDialog() {
+  async function tempoDialog(opts = {}) {
     const p = app.project;
     if (!p) return;
     const body = h('div.form.tempo-dlg');
+    let focusRow = opts.row != null ? opts.row : null;
+    let anchorsOpen = false;
+
+    /** per-line fine tuning table */
+    const lineTable = () => {
+      const m = app.model;
+      if (!m || !m.timeline) return h('p.muted.small', 'Set the BPM, detect the tempo or tap it first – then each line can be fine-tuned here.');
+      const step = +CH.settings.get('tempoStep') || 0.5;
+      const keep = CH.settings.get('tempoKeep') !== false;
+      const stepSel = h('select', [0.1, 0.25, 0.5, 1, 2].map((v) => h('option', { value: v, selected: v === step }, v + ' BPM')));
+      stepSel.addEventListener('change', () => CH.settings.set('tempoStep', +stepSel.value));
+      const keepIn = h('input', { type: 'radio', name: 'tempo-keep', checked: keep });
+      const moveIn = h('input', { type: 'radio', name: 'tempo-keep', checked: !keep });
+      keepIn.addEventListener('change', () => CH.settings.set('tempoKeep', true));
+      moveIn.addEventListener('change', () => CH.settings.set('tempoKeep', false));
+      const playingRow = (() => { const hit = L.rowAtTime(m, clock.now()); return hit ? hit.row.index : -1; })();
+      const tbl = h('table.anchors.lines', h('tr', h('th', 'Line'), h('th', 'Starts at'), h('th', 'Tempo of the line')));
+      for (const r of m.rows) {
+        if (r.hidden) continue;
+        const info = tempoTools.lineInfo(r);
+        const words = (m.rowWords.get(r.index) || []).map((w) => w.text).join(' ');
+        const bpmIn = h('input.num', { type: 'number', step: 0.1, min: 20, max: 400, value: info.bpm.toFixed(1), title: 'Type an exact tempo for this line' });
+        const set = (bpm) => { tempoTools.setLineTempo(r, +(+bpm).toFixed(2), CH.settings.get('tempoKeep') !== false); focusRow = r.index; render(); };
+        bpmIn.addEventListener('change', () => set(parseFloat(bpmIn.value)));
+        const stepNow = () => +CH.settings.get('tempoStep') || 0.5;
+        tbl.append(h('tr' + (r.index === focusRow ? '.focus' : '') + (r.index === playingRow ? '.playing' : ''), { dataset: { row: r.index } },
+          h('td', h('span.small', `${r.section.name} · line ${r.lineInVerse + 1}${r.rep ? ' (repeat)' : ''}`), words ? h('div.muted.small', words.length > 36 ? words.slice(0, 35) + '…' : words) : null),
+          h('td.nowrap',
+            h('button.icon.ghost.small', { title: 'Line starts 0.02 s earlier (the previous line gets shorter)', on: { click: () => { tempoTools.nudgeLineStart(r, -0.02); focusRow = r.index; render(); } } }, '◂'),
+            h('span.mono.small', fmtTime(info.start, 2)),
+            h('button.icon.ghost.small', { title: 'Line starts 0.02 s later (the previous line gets longer)', on: { click: () => { tempoTools.nudgeLineStart(r, 0.02); focusRow = r.index; render(); } } }, '▸'),
+            h('button.icon.ghost.small', { title: 'Play from this line', on: { click: () => app.seek(info.start, true) } }, '▶')),
+          h('td.nowrap',
+            h('button.small', { title: 'Slower', on: { click: () => set(info.bpm - stepNow()) } }, '−'),
+            bpmIn,
+            h('button.small', { title: 'Faster', on: { click: () => set(info.bpm + stepNow()) } }, '+'),
+            h('span.muted.small', ' BPM'))));
+      }
+      return h('div',
+        h('div.row.small',
+          h('label', 'Step ', stepSel),
+          h('span.sep'),
+          h('label', { title: 'The music after the line keeps its timing; the next line becomes faster or slower to make up for it' }, keepIn, ' later lines stay in place'),
+          h('label', { title: 'Everything after the line moves earlier or later, keeping its tempo' }, moveIn, ' later lines move along')),
+        h('div.anchor-wrap.line-wrap', tbl));
+    };
+
     const render = () => {
       const s = p.meta.song, mapped = !!(s.tempoMap && s.tempoMap.length);
       body.innerHTML = '';
@@ -595,8 +702,11 @@
         h('p.muted.small', 'Refine while the song plays: press ', h('kbd', 'A'), ' when you hear a count to anchor the nearest count to that moment, or ', h('kbd', 'Ctrl'), '/', h('kbd', '⌘'),
           '+click the count that is playing. The first anchor after count 1 corrects the BPM; more anchors follow tempo changes.' +
           (detectableSource() ? '' : ' (Automatic detection needs the audio itself – a local file or a direct link; YouTube, Spotify and Vimeo do not give access to it.)')));
+      body.append(h('h3', 'Fine-tune per line'), lineTable());
       const list = tempoTools.anchors();
       if (list.length) {
+        const det = h('details.anchors-details', { open: anchorsOpen }, h('summary', `Anchors (${list.length}) – the points the tempo map is made of`));
+        det.addEventListener('toggle', () => { anchorsOpen = det.open; });
         const tbl = h('table.anchors', h('tr', h('th', 'Count'), h('th', 'Time'), h('th', 'Tempo to next'), h('th', '')));
         list.forEach((a, i) => {
           const n = list[i + 1];
@@ -612,13 +722,21 @@
             h('td', n ? ((60 * (n.beat - a.beat)) / (n.time - a.time)).toFixed(1) + ' BPM' : s.bpm ? '…' : ''),
             h('td', list.length > 1 ? h('button.icon.ghost.small', { title: 'Remove this anchor', on: { click: () => { const l = tempoTools.anchors(); l.splice(i, 1); tempoTools.store(l); render(); } } }, '✕') : null)));
         });
-        body.append(h('div.anchor-wrap', tbl));
+        det.append(h('div.anchor-wrap', tbl));
+        body.append(det);
       }
       if (mapped) body.append(h('div.row', h('button.ghost.small', { on: { click: () => { const s2 = p.meta.song; delete s2.tempoMap; p.touch('song'); render(); } } }, 'Use a steady tempo (average) instead')));
+      // keep the edited / requested line in view
+      const fr = focusRow != null ? body.querySelector(`.lines tr[data-row="${focusRow}"]`) : null;
+      if (fr) requestAnimationFrame(() => fr.scrollIntoView({ block: 'nearest' }));
     };
     let closeDlg = () => {};
     render();
-    await CH.util.modal({ title: '♩ Tempo', body, wide: true, onOpen: (dlg, close) => { closeDlg = () => close(null); } });
+    await CH.util.modal({ title: '♩ Tempo', body, wide: true, onOpen: (dlg, close) => {
+      closeDlg = () => close(null);
+      const fr = focusRow != null ? body.querySelector(`.lines tr[data-row="${focusRow}"]`) : null;
+      if (fr) fr.scrollIntoView({ block: 'center' });
+    } });
   }
   app.tempoDialog = tempoDialog;
 
@@ -705,7 +823,7 @@
     $('#btn-shift-later').addEventListener('click', () => tempoTools.shiftBeats(1));
     $('#btn-tap').addEventListener('click', () => tempoTools.tap());
     $('#btn-detect').addEventListener('click', () => tempoTools.detect());
-    $('#btn-tempo').addEventListener('click', tempoDialog);
+    $('#btn-tempo').addEventListener('click', () => tempoDialog()); // (not the click event as options)
     $('#btn-anchor').addEventListener('click', () => tempoTools.anchorNearestNow());
     $('#follow').checked = CH.settings.get('followPlayback');
     $('#follow').addEventListener('change', (e) => CH.settings.set('followPlayback', e.target.checked));
