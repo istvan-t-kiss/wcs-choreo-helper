@@ -59,7 +59,10 @@ Keyboard shortcuts: `Space` play/pause · `t` tap tempo · `Ctrl/Cmd+S` save a v
 - The top bar shows where the open project lives (📁 *folder name*); click it to open the
   project browser. **Recent project folders** remembers folders you opened. After the browser
   restarts, it may ask you once more to allow access when you click *Open*.
-- **⬇ Save .zip** downloads a project bundle, for backups or for sharing.
+- **⬇ Save .zip** saves a project bundle, for backups or for sharing. The suggested file name
+  ends with today's date from your computer, for example `my-choreo.choreo.20261222.zip`. You can
+  edit the name or delete the date part in the save dialog. Where the browser supports it, its own
+  "Save as" dialog opens so you can choose the location; otherwise the file goes to your downloads.
 - **Browsers without folder access** (Firefox, Safari, or the app served over plain `http://`)
   keep projects inside the browser's storage. Use **⬇ Save .zip** to store them as files and
   **🗜 Open .zip file…** to load them again. When folder access is available, projects stored in
@@ -214,7 +217,7 @@ The token is stored only in this browser.
   for tokens* and copy the *access token*. Google tokens expire after about an hour; paste a new
   one when uploads start failing with 401.
 
-Bundles are `<project>.choreo.zip` files that contain the whole project folder, including its
+Cloud bundles are `<project>.choreo.zip` files (no date, so an upload replaces the previous one). Like saved bundles, they contain the whole project folder, including its
 history. **⬇ Download & open…** unpacks one into a folder you choose and opens it. In browsers
 without folder access, it's stored in the browser instead, as a copy or replacing the existing
 project.

@@ -215,7 +215,7 @@ CH.browser = (() => {
 
     async function openZipFile() {
       const f = await pickFile('.zip,application/zip');
-      if (f) await openBundle(f, f.name.replace(/\.choreo\.zip$|\.zip$/i, ''));
+      if (f) await openBundle(f, f.name.replace(/(\.choreo)?(\.\d{8})?\.zip$/i, '')); // name.choreo[.YYYYMMDD].zip
     }
 
     async function storedToFolder(bws, pr) {
@@ -275,24 +275,65 @@ CH.browser = (() => {
     });
   }
 
-  async function exportOptions(name) {
-    const hist = h('input', { type: 'checkbox', checked: true });
-    const large = h('input', { type: 'checkbox', checked: true });
-    return modal({ title: 'Save “' + name + '” as .zip',
-      body: h('div.form', h('label', hist, ' include version history (.git)'), h('label', large, ' include large media (song file, big videos)')),
-      buttons: [{ label: 'Cancel', value: null }, { label: 'Save .zip', primary: true, value: () => ({ history: hist.checked, large: large.checked }) }] });
+  /** today's date on this computer (local time) as YYYYMMDD */
+  function localDateStamp(d = new Date()) {
+    return String(d.getFullYear()) + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
   }
 
-  /** download a project as <name>.choreo.zip (default: the open project) */
+  /** default file name for a saved bundle: <name>.choreo.<YYYYMMDD>.zip */
+  const defaultZipName = (name) => `${name}${CH.cloud.SUFFIX.replace(/\.zip$/, '')}.${localDateStamp()}.zip`;
+
+  /** clean a user-edited file name; always ends in .zip */
+  function cleanZipName(s, fallback) {
+    s = String(s || '').trim().replace(/[\\/:*?"<>|]+/g, '_');
+    if (!s || s === '.zip') s = fallback;
+    return /\.zip$/i.test(s) ? s : s + '.zip';
+  }
+
+  /** options dialog; with `filename` an editable file name field is shown (local saves) */
+  async function exportOptions(name, filename) {
+    const hist = h('input', { type: 'checkbox', checked: true });
+    const large = h('input', { type: 'checkbox', checked: true });
+    const file = filename ? h('input', { type: 'text', value: filename, spellcheck: false }) : null;
+    return modal({ title: 'Save “' + name + '” as .zip',
+      body: h('div.form',
+        file ? h('label.field', h('span', 'File name – the date suffix (.YYYYMMDD) can be edited or removed'), file) : null,
+        h('label', hist, ' include version history (.git)'), h('label', large, ' include large media (song file, big videos)')),
+      buttons: [{ label: 'Cancel', value: null }, { label: 'Save .zip', primary: true, value: () => ({ history: hist.checked, large: large.checked, filename: file && cleanZipName(file.value, filename) }) }],
+      onOpen: () => { if (file) { file.focus(); file.setSelectionRange(0, file.value.length - 4); } } });
+  }
+
+  /** write a bundle to a file chosen on this computer (browser "Save as" dialog where available) */
+  async function saveBlob(blob, filename) {
+    if (typeof window.showSaveFilePicker === 'function') {
+      try {
+        const fh = await window.showSaveFilePicker({
+          suggestedName: filename, id: 'choreo-zip', startIn: 'documents',
+          types: [{ description: 'Choreo Helper project (.zip)', accept: { 'application/zip': ['.zip'] } }],
+        });
+        const w = await fh.createWritable();
+        await w.write(blob);
+        await w.close();
+        toast(`Saved “${fh.name}”`, 'ok');
+        return;
+      } catch (e) {
+        if (e && e.name === 'AbortError') return;
+        console.warn('save picker failed, falling back to a download', e);
+      }
+    }
+    download(blob, filename);
+  }
+
+  /** save a project as <name>.choreo.<YYYYMMDD>.zip (default: the open project) */
   async function saveZip(ws, dir, name) {
     if (!ws) {
       if (!app.project) return;
       await app.project.flush();
       ws = app.ws; dir = app.project.dir; name = slugify(app.project.meta.title);
     }
-    const opts = await exportOptions(name);
+    const opts = await exportOptions(name, defaultZipName(name));
     if (!opts) return;
-    download(await CH.Project.exportDir(ws, dir, name, opts), name + CH.cloud.SUFFIX);
+    await saveBlob(await CH.Project.exportDir(ws, dir, name, opts), opts.filename);
   }
 
   const EXAMPLE_LYRICS = `[Intro | lines=2]
