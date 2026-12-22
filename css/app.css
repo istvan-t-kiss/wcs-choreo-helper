@@ -295,3 +295,5 @@ pre.file-view { white-space: pre-wrap; font-size: 12.5px; background: var(--pane
 .w.note::before { content: "✎ "; font-style: normal; }
 .lgutter .add-btn { opacity: 0; transition: opacity .12s; }
 .lrow:hover .lgutter .add-btn, .lgutter .add-btn:focus { opacity: 1; }
+#sel-pop .pop-head { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+#sel-pop .pop-close { margin: -2px -4px -2px 0; }

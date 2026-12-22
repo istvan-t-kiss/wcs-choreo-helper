@@ -76,9 +76,21 @@ CH.lyricsView = (() => {
     content.addEventListener('dragover', onDragOver);
     content.addEventListener('dragleave', (e) => e.target.classList && e.target.classList.remove('drop-hover'));
     content.addEventListener('drop', onDrop);
+    // the selection popup closes on any click outside it (a new text selection opens a new one;
+    // shift+click on a count keeps the time-range marking), when the lyrics scroll, and with Esc / ✕
     document.addEventListener('mousedown', (e) => {
-      if (!e.target.closest('#sel-pop') && !e.target.closest('#lyrics-content')) hidePopover();
+      if (e.target.closest('#sel-pop')) return;
+      const hadPopup = !!$('#sel-pop');
+      hidePopover(e.shiftKey && !!e.target.closest('.count'));
+      // also drop the text selection the popup belonged to – clicks on non-text parts (counts,
+      // buttons) would otherwise leave it highlighted, and dragging over it would start a text drag
+      if (hadPopup) {
+        const s = window.getSelection();
+        if (s && !s.isCollapsed && s.anchorNode && content.contains(s.anchorNode)) s.removeAllRanges();
+      }
     });
+    content.addEventListener('scroll', () => { if ($('#sel-pop')) dismissSelection(); }, { passive: true });
+    window.addEventListener('resize', () => { if ($('#sel-pop')) dismissSelection(); });
     // allow dropping a .txt file onto the pane
     root.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); });
     root.addEventListener('drop', async (e) => {
@@ -360,8 +372,10 @@ CH.lyricsView = (() => {
 
   function showPopover(rect, label) {
     hidePopover(true);
-    const pop = h('div#sel-pop',
-      h('div.muted.small', label),
+    const pop = h('div#sel-pop', { role: 'dialog', 'aria-label': 'Selection actions' },
+      h('div.pop-head',
+        h('span.muted.small', label),
+        h('button.icon.ghost.small.pop-close', { title: 'Close (Esc) – nothing is changed', 'aria-label': 'Close', on: { click: dismissSelection } }, '✕')),
       h('div.row',
         h('button.primary.small', { on: { click: () => { const s = selection; hidePopover(); app.ideasView.newIdeaFor(linkFromSelection(s)); } } }, '💡 New idea'),
         h('button.small', { on: { click: () => { const s = selection; hidePopover(); app.ideasView.linkExisting(linkFromSelection(s)); } } }, '🔗 Link existing'),
@@ -383,6 +397,12 @@ CH.lyricsView = (() => {
           }, allLocked ? '🔓 Unlock' : '🔒 Lock');
         })(),
       ) : null);
+    // an action was chosen: it works from `selection`, so the text highlight can go
+    pop.addEventListener('click', (e) => {
+      if (!e.target.closest('button')) return;
+      const s = window.getSelection();
+      if (s && !s.isCollapsed && s.anchorNode && content.contains(s.anchorNode)) s.removeAllRanges();
+    });
     document.body.appendChild(pop);
     const pr = pop.getBoundingClientRect();
     pop.style.left = Math.max(8, Math.min(window.innerWidth - pr.width - 8, rect.left + rect.width / 2 - pr.width / 2)) + 'px';
@@ -392,6 +412,15 @@ CH.lyricsView = (() => {
     const p = $('#sel-pop');
     if (p) p.remove();
     if (!keepSel) $$('.count.tsel', content).forEach((c) => c.classList.remove('tsel'));
+  }
+
+  /** cancel: close the popup and drop the (text or time-range) selection – nothing is changed */
+  function dismissSelection() {
+    hidePopover();
+    selection = null;
+    countSel = null;
+    const s = window.getSelection();
+    if (s && !s.isCollapsed && s.anchorNode && content.contains(s.anchorNode)) s.removeAllRanges();
   }
 
   function linkFromSelection(s) {
@@ -454,8 +483,17 @@ CH.lyricsView = (() => {
     pick = null;
     root.classList.remove('picking');
     const b = $('#pick-bar'); if (b) b.remove();
+    // the words to re-time are kept in `pick`; the text highlight is no longer needed
+    const s = window.getSelection();
+    if (s && !s.isCollapsed && s.anchorNode && content.contains(s.anchorNode)) s.removeAllRanges();
   }
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && pick) cancelPick(); });
+  // Esc: cancel a "click a count" pick first; otherwise close the selection popup (it never changes
+  // anything by itself). Open dialogs handle Esc themselves.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+    if (pick) { cancelPick(); return; }
+    if ($('#sel-pop')) { e.preventDefault(); dismissSelection(); }
+  });
 
   function finishPick(count, e) {
     const { mode, sel } = pick;
