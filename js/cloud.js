@@ -2,7 +2,7 @@
  *
  * A page opened from file:// cannot complete an OAuth redirect, so both providers work with an
  * access token pasted into Settings (see README for the 1-minute setup). The zero-setup
- * alternative is to put the workspace folder inside your Dropbox / Google Drive desktop-sync folder.
+ * alternative is to keep project folders inside your Dropbox / Google Drive desktop-sync folder.
  */
 'use strict';
 

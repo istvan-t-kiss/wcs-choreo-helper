@@ -1,4 +1,4 @@
-/* Project browser (workspace, local projects, import/export, cloud) and settings dialog. */
+/* Project browser (project folders on this computer, browser-storage fallback, .zip, cloud) and settings dialog. */
 'use strict';
 
 CH.browser = (() => {
@@ -7,74 +7,89 @@ CH.browser = (() => {
 
   function init(_app) { app = _app; }
 
+  /**
+   * Project browser. Projects are stored in folders the user picks on THIS computer (File System
+   * Access API – works the same from file:// and from an https:// server). Browsers without
+   * folder access keep projects in browser storage and save / open them as .zip files.
+   */
   async function open({ required = false } = {}) {
     let closeFn;
     const body = h('div.browser');
+    const fsa = CH.fs.supportsFolder();
+    const done = () => closeFn && closeFn(true);
+    const guard = (fn) => async (...a) => {
+      try { await fn(...a); } catch (e) { if (e && e.name === 'AbortError') return; console.error(e); toast(e.message || String(e), 'error', 8000); }
+    };
 
     async function refresh() {
       body.innerHTML = '';
-      const ws = app.ws;
-      // --- workspace ---
-      const wsBox = h('div.ws-box');
-      if (ws) {
-        wsBox.append(h('div', h('span.muted', 'Workspace: '),
-          h('strong', ws.kind === 'folder' ? '📁 ' + ws.name : '🗄 Browser storage'),
-          h('span.muted.small', ws.kind === 'folder'
-            ? ' – projects are normal folders with YAML/text files and a git repository'
-            : ' – stored inside this browser; use Export to back up or move projects')));
-      } else wsBox.append(h('p', 'Choose where your choreography projects are stored:'));
-      const wsBtns = h('div.row');
-      if (CH.fs.supportsFolder()) {
-        wsBtns.append(h('button' + (ws ? '' : '.primary'), { on: { click: async () => {
-          try { await app.setWorkspace(await CH.fs.pickFolderWorkspace()); refresh(); } catch (e) { if (e.name !== 'AbortError') toast(e.message, 'error'); }
-        } } }, ws && ws.kind === 'folder' ? '📁 Choose another folder…' : '📁 Choose workspace folder…'));
-        const saved = await CH.fs.restoreFolderWorkspace(false).catch(() => null);
-        if (saved && saved.needsPermission) {
-          wsBtns.append(h('button.primary', { on: { click: async () => {
-            const w = await CH.fs.restoreFolderWorkspace(true);
-            if (w && !w.needsPermission) { await app.setWorkspace(w); refresh(); }
-          } } }, `🔓 Re-open “${saved.name}”`));
-        }
-      }
-      if (!ws || ws.kind !== 'browser') {
-        wsBtns.append(h('button', { on: { click: async () => { await app.setWorkspace(await CH.fs.openBrowserWorkspace()); refresh(); } } }, '🗄 Use browser storage'));
-      }
-      if (!CH.fs.supportsFolder()) wsBtns.append(h('span.muted.small', 'Folder workspaces need Chrome, Edge, Brave or Opera. This browser stores projects internally.'));
-      wsBox.append(wsBtns);
-      body.append(wsBox);
-      if (!ws) return;
-
-      // --- projects ---
-      const projects = await CH.Project.list(ws);
+      // --- main actions ---
       body.append(h('div.row.browser-actions',
-        h('button.primary', { on: { click: newProject } }, '＋ New project'),
-        h('button', { on: { click: importProject } }, '⬆ Import .zip…'),
-        h('button.ghost', { on: { click: async () => { await createExample(); } } }, '✨ Example project')));
-      const tbl = h('div.project-list');
-      if (!projects.length) tbl.append(h('p.muted', 'No projects in this workspace yet.'));
-      for (const pr of projects) {
-        const isOpen = app.project && app.project.id === pr.id;
-        tbl.append(h('div.project-row' + (isOpen ? '.open' : ''),
-          h('div.grow', { on: { dblclick: () => openProject(pr.id) } },
-            h('strong', pr.title), isOpen ? h('span.chip.small.ok', 'open') : null,
-            h('div.muted.small', [pr.song && (pr.song.title || pr.song.artist) ? `🎵 ${[pr.song.title, pr.song.artist].filter(Boolean).join(' – ')} · ` : '', pr.dance ? pr.dance + ' · ' : '', 'updated ' + fmtDate(pr.updated), ' · ', h('code', pr.id)])),
+        h('button.primary', { on: { click: guard(newProject) } }, '＋ New project…'),
+        fsa ? h('button', { on: { click: guard(openFolder) } }, '📂 Open project folder…') : null,
+        h('button', { on: { click: guard(openZipFile) } }, '🗜 Open .zip file…'),
+        h('button.ghost', { on: { click: guard(createExample) } }, '✨ Example project')));
+      body.append(h('p.muted.small', fsa
+        ? 'Each project is a folder on this computer that you choose: plain YAML / text files, its pictures, videos and song file, and its version history (.git). Nothing is uploaded anywhere – this also holds when the app is opened from a web server.'
+        : 'This browser cannot write to folders on your disk (that needs Chrome, Edge, Brave or Opera on an https://, localhost or file:// page). Projects are kept in the browser’s storage – use “⬇ Save .zip” to keep them as files on your computer, and “Open .zip file” to load them again.'));
+
+      // --- current project ---
+      if (app.project) {
+        const p = app.project;
+        body.append(h('div.ws-box',
+          h('div', h('span.muted', 'Open now: '), h('strong', p.meta.title), ' ',
+            h('span.muted.small', app.handle ? `– folder “${app.handle.name}” on this computer` : '– stored in this browser')),
           h('div.row',
-            h('button.small.primary', { on: { click: () => openProject(pr.id) } }, 'Open'),
-            h('button.small.ghost', { title: 'Download as .zip (with history)', on: { click: () => exportProject(pr.id) } }, '⬇ Export'),
-            cloudReady() ? h('button.small.ghost', { title: 'Upload to cloud', on: { click: () => uploadProject(pr.id) } }, '☁ Upload') : null,
-            h('button.small.ghost', { on: { click: async () => {
-              const t = await prompt('Duplicate project', 'Title of the copy', pr.title + ' (copy)');
-              if (!t) return;
-              await app.closeProject();
-              await CH.Project.duplicate(ws, pr.id, t); refresh();
-            } } }, '⧉ Duplicate'),
-            h('button.small.ghost.danger', { on: { click: async () => {
-              if (!(await confirm('Delete project', `Delete “${pr.title}” and its whole history from this workspace? This cannot be undone. (Export it first if unsure.)`, 'Delete', true))) return;
-              if (app.project && app.project.id === pr.id) await app.closeProject();
-              await CH.Project.remove(ws, pr.id); refresh();
-            } } }, '🗑'))));
+            h('button.small', { title: 'Copy the project with all files, media and history to a folder you choose, and continue there', on: { click: guard(async () => { await app.saveAs(); refresh(); }) } }, fsa ? '📁 Save as… (choose folder)' : '⬇ Save .zip'),
+            fsa ? h('button.small.ghost', { on: { click: guard(() => saveZip()) } }, '⬇ Save .zip') : null,
+            cloudReady() ? h('button.small.ghost', { on: { click: guard(() => uploadCurrent()) } }, '☁ Upload') : null)));
       }
-      body.append(tbl);
+
+      // --- recent project folders ---
+      if (fsa) {
+        const recent = await CH.fs.recentList();
+        body.append(h('h3', 'Recent project folders'));
+        const box = h('div.project-list');
+        if (!recent.length) box.append(h('p.muted.small', 'No projects opened yet – create one, or open an existing project folder.'));
+        for (const r of recent) {
+          const isOpen = app.handle && (await r.handle.isSameEntry(app.handle).catch(() => false));
+          box.append(h('div.project-row' + (isOpen ? '.open' : ''),
+            h('div.grow', { on: { dblclick: guard(() => openRecent(r)) } },
+              h('strong', r.title || r.name), isOpen ? h('span.chip.small.ok', 'open') : null,
+              h('div.muted.small', '📁 ', h('code', r.name), ' · opened ' + fmtDate(r.opened))),
+            h('div.row',
+              isOpen ? null : h('button.small.primary', { on: { click: guard(() => openRecent(r)) } }, 'Open'),
+              h('button.small.ghost', { title: 'Remove from this list (the folder and its files are not touched)', on: { click: guard(async () => { await CH.fs.forgetRecent(r.handle); refresh(); }) } }, 'Forget'))));
+        }
+        body.append(box);
+      }
+
+      // --- projects kept in browser storage (fallback, or older projects) ---
+      const bws = await CH.fs.openBrowserWorkspace();
+      const stored = await CH.Project.list(bws);
+      if (!fsa || stored.length) {
+        body.append(h('h3', '🗄 Stored in this browser'));
+        if (fsa) body.append(h('p.muted.small', 'Use “Save to folder…” to move these projects to a folder on your computer.'));
+        const box = h('div.project-list');
+        if (!stored.length) box.append(h('p.muted.small', 'No projects yet.'));
+        for (const pr of stored) {
+          const isOpen = !app.handle && app.project && app.project.id === pr.id;
+          box.append(h('div.project-row' + (isOpen ? '.open' : ''),
+            h('div.grow', { on: { dblclick: guard(() => app.openProject(pr.id)) } },
+              h('strong', pr.title), isOpen ? h('span.chip.small.ok', 'open') : null,
+              h('div.muted.small', [pr.song && (pr.song.title || pr.song.artist) ? `🎵 ${[pr.song.title, pr.song.artist].filter(Boolean).join(' – ')} · ` : '', 'updated ' + fmtDate(pr.updated)])),
+            h('div.row',
+              isOpen ? null : h('button.small.primary', { on: { click: guard(() => app.openProject(pr.id)) } }, 'Open'),
+              fsa ? h('button.small', { title: 'Copy to a folder on this computer and open it from there', on: { click: guard(() => storedToFolder(bws, pr)) } }, '📁 Save to folder…') : null,
+              h('button.small.ghost', { on: { click: guard(() => saveZip(bws, '/' + pr.id, pr.id)) } }, '⬇ Save .zip'),
+              h('button.small.ghost.danger', { on: { click: guard(async () => {
+                if (!(await confirm('Delete project', `Delete “${pr.title}” and its history from this browser? This cannot be undone. (Save it as .zip first if unsure.)`, 'Delete', true))) return;
+                if (isOpen) await app.closeProject();
+                await CH.Project.remove(bws, pr.id); refresh();
+              }) } }, '🗑'))));
+        }
+        body.append(box);
+      }
 
       // --- cloud ---
       body.append(h('h3', '☁ Cloud'));
@@ -82,7 +97,7 @@ CH.browser = (() => {
       body.append(cloudBox);
       const configured = CH.cloud.providers.filter((p) => p.token());
       if (!configured.length) {
-        cloudBox.append(h('p.muted.small', 'Tip: the simplest cloud backup is to choose a workspace folder inside your Dropbox / Google Drive / OneDrive sync folder. ',
+        cloudBox.append(h('p.muted.small', 'Tip: the simplest cloud backup is to keep your project folders inside your Dropbox / Google Drive / OneDrive sync folder. ',
           'To upload / download project bundles directly, add an access token in ', h('a', { href: '#', on: { click: (e) => { e.preventDefault(); settings().then(refresh); } } }, 'Settings'), '.'));
       }
       for (const prov of configured) {
@@ -90,23 +105,20 @@ CH.browser = (() => {
         cloudBox.append(box);
         prov.list().then((files) => {
           box.lastChild.remove();
-          if (!files.length) box.append(h('p.muted.small', 'No project bundles yet. Use “☁ Upload” on a project.'));
+          if (!files.length) box.append(h('p.muted.small', 'No project bundles yet. Use “☁ Upload” on the open project.'));
           for (const f of files) {
             box.append(h('div.project-row',
               h('div.grow', h('strong', f.name.replace(CH.cloud.SUFFIX, '')), h('div.muted.small', `${fmtDate(f.modified)} · ${(f.size / 1024 / 1024).toFixed(1)} MB`)),
               h('div.row',
-                h('button.small', { on: { click: async () => {
+                h('button.small', { on: { click: guard(async () => {
                   toast('Downloading…');
-                  try {
-                    const blob = await prov.download(f);
-                    const id = await importBlob(blob, f.name.replace(CH.cloud.SUFFIX, ''));
-                    if (id) { toast('Downloaded'); refresh(); }
-                  } catch (e) { toast(e.message, 'error', 8000); }
-                } } }, '⬇ Download'),
-                h('button.small.ghost.danger', { on: { click: async () => {
+                  const blob = await prov.download(f);
+                  await openBundle(blob, f.name.replace(CH.cloud.SUFFIX, ''));
+                }) } }, fsa ? '⬇ Download & open…' : '⬇ Download'),
+                h('button.small.ghost.danger', { on: { click: guard(async () => {
                   if (!(await confirm('Delete from ' + prov.label, `Delete ${f.name} from ${prov.label}?`, 'Delete', true))) return;
-                  try { await prov.remove(f); refresh(); } catch (e) { toast(e.message, 'error', 8000); }
-                } } }, '🗑'))));
+                  await prov.remove(f); refresh();
+                }) } }, '🗑'))));
           }
         }).catch((e) => { box.lastChild.textContent = '⚠ ' + e.message; box.lastChild.className = 'warn small'; });
       }
@@ -114,95 +126,140 @@ CH.browser = (() => {
 
     const cloudReady = () => CH.cloud.providers.some((p) => p.token());
 
-    async function openProject(id) {
-      await app.openProject(id);
-      closeFn && closeFn(true);
+    async function openRecent(r) {
+      const res = await app.openFolder(r.handle, { request: true });
+      if (res && res.candidates) await chooseCandidate(res.candidates);
+      if (res === false) refresh();
     }
 
+    async function openFolder() {
+      const dir = await CH.fs.pickFolder();
+      const res = await app.openFolder(dir, { request: true });
+      if (res && res.candidates) await chooseCandidate(res.candidates);
+    }
+
+    async function chooseCandidate(handles) {
+      const sel = h('select', { size: Math.min(10, handles.length) }, handles.map((x, i) => h('option', { value: i, selected: i === 0 }, x.name)));
+      const i = await modal({ title: 'Choose a project', body: h('label.field', h('span', 'This folder contains several projects:'), sel),
+        buttons: [{ label: 'Cancel', value: null }, { label: 'Open', primary: true, value: () => sel.value }] });
+      if (i != null) await app.openFolder(handles[+i], { request: false });
+    }
+
+    /** new project: ask for the basics, then for the folder (or use browser storage) */
     async function newProject() {
       const title = h('input', { type: 'text', placeholder: 'e.g. Showcase 2027 – “Song title”' });
       const url = h('input', { type: 'url', placeholder: 'optional: YouTube / Spotify / audio link' });
       const lyr = h('textarea', { rows: 8, placeholder: 'optional: paste the lyrics (you can also do it later)' });
       const res = await modal({
         title: 'New choreography project',
-        body: h('div.form', h('label.field', h('span', 'Title'), title), h('label.field', h('span', 'Song link'), url), h('label.field', h('span', 'Lyrics'), lyr)),
-        buttons: [{ label: 'Cancel', value: null }, { label: 'Create', primary: true, value: () => ({ title: title.value.trim() || 'Untitled choreography', url: url.value.trim(), lyrics: lyr.value }) }],
+        body: h('div.form', h('label.field', h('span', 'Title'), title), h('label.field', h('span', 'Song link'), url), h('label.field', h('span', 'Lyrics'), lyr),
+          fsa ? h('p.muted.small', 'Next you choose the folder on this computer where the project and all its media will be stored.') : null),
+        buttons: [{ label: 'Cancel', value: null }, { label: fsa ? 'Choose folder…' : 'Create', primary: true, value: () => ({ title: title.value.trim() || 'Untitled choreography', url: url.value.trim(), lyrics: lyr.value }) }],
         onOpen: () => title.focus(),
       });
       if (!res) return;
-      await app.closeProject();
-      const p = await CH.Project.create(app.ws, { title: res.title, lyrics: res.lyrics, song: { source: CH.players.parseSource(res.url) } });
-      await openProject(p.id);
+      await createIn(res.title, { title: res.title, lyrics: res.lyrics, song: { source: CH.players.parseSource(res.url) } });
     }
 
-    async function importBlob(blob, hint) {
-      const projects = await CH.Project.list(app.ws);
-      const existing = projects.find((p) => p.id === slugify(hint));
+    /** create a project in a chosen folder (or browser storage) and open it; returns the Project */
+    async function createIn(title, data, fill) {
+      if (fsa) {
+        const handle = await app.chooseProjectFolder(title, 'Choose the project folder');
+        if (!handle) return null;
+        await app.closeProject();
+        const ws = CH.fs.folderWorkspace(handle);
+        const p = await CH.Project.create(ws, data, { id: handle.name, dir: '' });
+        if (fill) await fill(p);
+        await app.openProjectAt(ws, '', handle.name, handle);
+        done();
+        return p;
+      }
+      await app.closeProject();
+      const p = await CH.Project.create(await CH.fs.openBrowserWorkspace(), data);
+      if (fill) await fill(p);
+      await app.openProject(p.id);
+      done();
+      return p;
+    }
+
+    /** a .zip bundle (file or cloud download): unpack into a chosen folder (or browser storage) and open */
+    async function openBundle(blob, nameHint) {
+      const z = await CH.Project.readZip(blob);
+      const title = (z.meta && z.meta.title) || z.name || nameHint;
+      if (fsa) {
+        const handle = await app.chooseProjectFolder(z.name || title, `Where should “${title}” be stored?`);
+        if (!handle) return;
+        await app.closeProject();
+        const ws = CH.fs.folderWorkspace(handle);
+        await CH.Project.importZipTo(ws, '', blob);
+        await app.openProjectAt(ws, '', handle.name, handle);
+        done();
+        toast(`“${title}” unpacked into “${handle.name}”`, 'ok');
+        return;
+      }
+      const bws = await CH.fs.openBrowserWorkspace();
+      const existing = (await CH.Project.list(bws)).find((p) => p.id === slugify(z.name || nameHint));
       if (existing) {
-        const choice = await modal({ title: 'Project exists', body: h('p', `A project “${existing.title}” (${existing.id}) already exists in this workspace.`),
-          buttons: [{ label: 'Cancel', value: null }, { label: 'Import as copy', value: 'copy' }, { label: 'Replace it', danger: true, value: 'replace' }] });
-        if (!choice) return null;
+        const choice = await modal({ title: 'Project exists', body: h('p', `A project “${existing.title}” is already stored in this browser.`),
+          buttons: [{ label: 'Cancel', value: null }, { label: 'Open as copy', value: 'copy' }, { label: 'Replace it', danger: true, value: 'replace' }] });
+        if (!choice) return;
         if (choice === 'replace') {
-          if (app.project && app.project.id === existing.id) await app.closeProject();
-          await CH.Project.remove(app.ws, existing.id);
+          if (!app.handle && app.project && app.project.id === existing.id) await app.closeProject();
+          await CH.Project.remove(bws, existing.id);
         }
       }
-      return CH.Project.importZip(app.ws, blob, hint);
+      const id = await CH.Project.importZip(bws, blob, nameHint);
+      await app.openProject(id);
+      done();
     }
 
-    async function importProject() {
+    async function openZipFile() {
       const f = await pickFile('.zip,application/zip');
-      if (!f) return;
-      try {
-        const id = await importBlob(f, f.name.replace(/\.choreo\.zip$|\.zip$/i, ''));
-        if (id) { toast('Imported ' + id); refresh(); }
-      } catch (e) { toast('Import failed: ' + e.message, 'error', 8000); }
+      if (f) await openBundle(f, f.name.replace(/\.choreo\.zip$|\.zip$/i, ''));
     }
 
-    async function exportOptions(id) {
-      const hist = h('input', { type: 'checkbox', checked: true });
-      const large = h('input', { type: 'checkbox', checked: true });
-      return modal({ title: 'Export ' + id,
-        body: h('div.form', h('label', hist, ' include version history (.git)'), h('label', large, ' include large media (song file, big videos)')),
-        buttons: [{ label: 'Cancel', value: null }, { label: 'Export', primary: true, value: () => ({ history: hist.checked, large: large.checked }) }] });
+    async function storedToFolder(bws, pr) {
+      const handle = await app.chooseProjectFolder(pr.title, 'Save project to a folder');
+      if (!handle) return;
+      if (!app.handle && app.project && app.project.id === pr.id) await app.project.commit('Before moving to a folder');
+      const dst = CH.fs.folderWorkspace(handle);
+      await CH.Project.copyProject(bws, '/' + pr.id, dst, '');
+      await app.openProjectAt(dst, '', handle.name, handle);
+      done();
+      toast(`Saved to “${handle.name}”. The copy in the browser is kept – delete it there when you no longer need it.`, 'ok', 6000);
     }
 
-    async function exportProject(id) {
-      const opts = await exportOptions(id);
-      if (!opts) return;
-      if (app.project && app.project.id === id) await app.project.flush();
-      const blob = await CH.Project.exportZip(app.ws, id, opts);
-      download(blob, id + CH.cloud.SUFFIX);
-    }
-
-    async function uploadProject(id) {
-      const provs = CH.cloud.providers.filter((p) => p.token());
+    async function uploadCurrent() {
+      const p = app.project;
+      const provs = CH.cloud.providers.filter((x) => x.token());
       let prov = provs[0];
       if (provs.length > 1) {
-        const v = await modal({ title: 'Upload to', body: h('p', 'Choose the cloud storage'), buttons: provs.map((p) => ({ label: p.label, value: p.id })) });
+        const v = await modal({ title: 'Upload to', body: h('p', 'Choose the cloud storage'), buttons: provs.map((x) => ({ label: x.label, value: x.id })) });
         if (!v) return; prov = CH.cloud.get(v);
       }
-      const opts = await exportOptions(id);
+      const opts = await exportOptions(p.meta.title);
       if (!opts) return;
-      if (app.project && app.project.id === id) await app.project.commit('Before cloud upload');
+      await p.commit('Before cloud upload');
       toast('Uploading to ' + prov.label + '…');
-      try { await prov.upload(id, await CH.Project.exportZip(app.ws, id, opts)); toast('Uploaded to ' + prov.label, 'ok'); refresh(); } catch (e) { toast(e.message, 'error', 8000); }
+      const name = slugify(p.meta.title);
+      await prov.upload(name, await CH.Project.exportDir(app.ws, p.dir, name, opts));
+      toast('Uploaded to ' + prov.label, 'ok');
+      refresh();
     }
 
     async function createExample() {
-      await app.closeProject();
-      const p = await CH.Project.create(app.ws, {
+      await createIn('Example – Midnight Signals', {
         title: 'Example – Midnight Signals',
         lyrics: EXAMPLE_LYRICS,
         song: { title: 'Midnight Signals (example)', artist: 'Placeholder', bpm: 96, offset: 2.0 },
+      }, async (p) => {
+        p.meta.notes = 'This is an example project with made-up lyrics. Load any song (link or local file), set the BPM and the time of the first count, then replace the lyrics.';
+        const a = p.newIdea({ title: 'Opening pose – back to back', kind: 'text', status: 'keep', text: 'Start apart, walk in on 5-6-7-8, hit the pose on the first accent.', links: [{ type: 'lyrics', from: { line: 0, word: 0 }, to: { line: 0, word: 3 }, quote: 'City lights are humming' }] });
+        p.newIdea({ title: 'Arm styling on “humming”', parent: a.id, kind: 'text', status: 'trying', text: 'Slow wave through the arm, follow the vocal glide.', tags: ['styling'] });
+        p.newIdea({ title: 'Chorus: sugar push with hold', kind: 'text', status: 'idea', text: 'Hold on 3 to hit the “stop” in the music, then double-time 5&6.', tags: ['musicality'], links: [{ type: 'lyrics', from: { line: 4, word: 0 }, to: { line: 5, word: 4 }, quote: 'Send me your midnight signals Every pulse a little louder' }] });
+        p.newIdea({ title: 'Bridge in 3/4 – waltz feel', kind: 'text', status: 'idea', text: 'Change to rolling turns that breathe with the 3/4 bridge.', links: [{ type: 'time', start: 70, end: 85 }] });
+        await p.commit('Example content');
       });
-      p.meta.notes = 'This is an example project with made-up lyrics. Load any song (link or local file), set the BPM and the time of the first count, then replace the lyrics.';
-      const a = p.newIdea({ title: 'Opening pose – back to back', kind: 'text', status: 'keep', text: 'Start apart, walk in on 5-6-7-8, hit the pose on the first accent.', links: [{ type: 'lyrics', from: { line: 0, word: 0 }, to: { line: 0, word: 3 }, quote: 'City lights are humming' }] });
-      p.newIdea({ title: 'Arm styling on “humming”', parent: a.id, kind: 'text', status: 'trying', text: 'Slow wave through the arm, follow the vocal glide.', tags: ['styling'] });
-      p.newIdea({ title: 'Chorus: sugar push with hold', kind: 'text', status: 'idea', text: 'Hold on 3 to hit the “stop” in the music, then double-time 5&6.', tags: ['musicality'], links: [{ type: 'lyrics', from: { line: 4, word: 0 }, to: { line: 5, word: 4 }, quote: 'Send me your midnight signals Every pulse a little louder' }] });
-      p.newIdea({ title: 'Bridge in 3/4 – waltz feel', kind: 'text', status: 'idea', text: 'Change to rolling turns that breathe with the 3/4 bridge.', links: [{ type: 'time', start: 70, end: 85 }] });
-      await p.commit('Example content');
-      await openProject(p.id);
     }
 
     await refresh();
@@ -216,6 +273,26 @@ CH.browser = (() => {
         dlg.addEventListener('cancel', (e) => { if (required && !app.project) { e.stopImmediatePropagation(); e.preventDefault(); } }, true);
       },
     });
+  }
+
+  async function exportOptions(name) {
+    const hist = h('input', { type: 'checkbox', checked: true });
+    const large = h('input', { type: 'checkbox', checked: true });
+    return modal({ title: 'Save “' + name + '” as .zip',
+      body: h('div.form', h('label', hist, ' include version history (.git)'), h('label', large, ' include large media (song file, big videos)')),
+      buttons: [{ label: 'Cancel', value: null }, { label: 'Save .zip', primary: true, value: () => ({ history: hist.checked, large: large.checked }) }] });
+  }
+
+  /** download a project as <name>.choreo.zip (default: the open project) */
+  async function saveZip(ws, dir, name) {
+    if (!ws) {
+      if (!app.project) return;
+      await app.project.flush();
+      ws = app.ws; dir = app.project.dir; name = slugify(app.project.meta.title);
+    }
+    const opts = await exportOptions(name);
+    if (!opts) return;
+    download(await CH.Project.exportDir(ws, dir, name, opts), name + CH.cloud.SUFFIX);
   }
 
   const EXAMPLE_LYRICS = `[Intro | lines=2]
@@ -270,7 +347,7 @@ I'm dancing on the wire
         h('h3', 'Appearance'),
         h('label.field', h('span', 'Theme'), theme),
         h('h3', 'Cloud (optional)'),
-        h('p.muted.small', 'Easiest: choose a workspace folder inside your Dropbox / Google Drive desktop-sync folder – everything (including history) syncs automatically. For direct upload/download of project bundles, paste an access token below (stored only in this browser). See README.md for how to get one.'),
+        h('p.muted.small', 'Easiest: store your project folders inside your Dropbox / Google Drive / OneDrive desktop-sync folder – everything (including history) syncs automatically. For direct upload/download of project bundles, paste an access token below (stored only in this browser). See README.md for how to get one.'),
         h('label.field', h('span', 'Dropbox access token'), dbx),
         h('label.field', h('span', 'Google Drive access token (expires after ~1 hour)'), gd)),
       buttons: [{ label: 'Cancel', value: false }, { label: 'Save', primary: true, value: true }],
@@ -304,5 +381,5 @@ I'm dancing on the wire
     p.touch('meta');
   }
 
-  return { init, open, settings, projectSettings };
+  return { init, open, settings, projectSettings, saveZip };
 })();

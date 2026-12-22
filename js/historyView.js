@@ -178,7 +178,7 @@ CH.historyView = (() => {
         h('p', 'Your project is saved automatically as you work. A ', h('strong', 'version'), ' is a named snapshot you can always go back to (auto-snapshots are also taken every few minutes – see Settings).'),
         h('p', h('strong', 'Restore'), ' brings an old version back as a new version – nothing is ever lost.'),
         h('p', 'A ', h('strong', 'variant'), ' (git branch) lets you try an alternative choreography without touching the main one. ', h('strong', 'Merge'), ' brings the ideas of one variant into another.'),
-        h('p.muted', 'Advanced: every project folder is a normal git repository (branch “main” by default). With a workspace folder you can use git, GitHub Desktop, etc. directly; reload the project in the app afterwards.')) });
+        h('p.muted', 'Advanced: every project folder is a normal git repository (branch “main” by default). For projects stored in a folder you can use git, GitHub Desktop, etc. directly in that folder; reload the project in the app afterwards.')) });
     }
 
     await refresh();

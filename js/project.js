@@ -38,12 +38,14 @@ CH.Project = (() => {
   }
 
   class Project extends Emitter {
-    constructor(ws, id) {
+    /** dir: project directory inside the workspace – '' when the workspace IS the project folder
+     *  (a folder chosen by the user), '/<id>' for projects kept in browser storage */
+    constructor(ws, id, dir = '/' + id) {
       super();
-      this.ws = ws; this.id = id; this.dir = '/' + id;
+      this.ws = ws; this.id = id; this.dir = dir;
       this.meta = defaultMeta(); this.lyrics = ''; this.ideas = [];
       this.dirty = false; this.urls = new Map();
-      this.vcs = new CH.Vcs(ws, this.dir);
+      this.vcs = new CH.Vcs(ws, this.dir || '/');
       this._save = CH.util.debounce(() => this.save(), 1200);
     }
     path(rel) { return this.dir + '/' + rel; }
@@ -162,13 +164,15 @@ CH.Project = (() => {
     return id;
   }
 
-  async function create(ws, { title, lyrics = '', song = {} }) {
-    const id = await uniqueId(ws, title);
-    const p = new Project(ws, id);
+  /** Create a project. In a chosen folder pass {id: folder name, dir: ''}; without a location
+   *  a new sub-directory is created (browser storage). */
+  async function create(ws, { title, lyrics = '', song = {} }, loc = {}) {
+    const id = loc.id || (await uniqueId(ws, title));
+    const p = new Project(ws, id, loc.dir != null ? loc.dir : '/' + id);
     p.meta = defaultMeta(title);
     Object.assign(p.meta.song, song);
     p.lyrics = lyrics;
-    await ws.mkdirp(p.dir);
+    if (p.dir) await ws.mkdirp(p.dir);
     await ws.writeText(p.path('.gitignore'), GITIGNORE);
     await ws.writeText(p.path('README.md'), `# ${title}\n\nChoreography project created with Choreo Helper.\n\n- \`project.yaml\` – song, timing & metadata\n- \`lyrics.txt\` – lyrics with [Section | options] headers and {beat} markers\n- \`ideas.yaml\` – ideas and their links to lyrics / timestamps\n- \`media/\` – pictures & clips (\`media/large/\` is git-ignored)\n`);
     p.dirty = true;
@@ -178,8 +182,8 @@ CH.Project = (() => {
     return p;
   }
 
-  async function open(ws, id) {
-    const p = new Project(ws, id);
+  async function open(ws, id, dir = '/' + id) {
+    const p = new Project(ws, id, dir);
     await p.load();
     if (await p.vcs.init()) {
       if (!(await ws.exists(p.path('.gitignore')))) await ws.writeText(p.path('.gitignore'), GITIGNORE);
@@ -190,28 +194,54 @@ CH.Project = (() => {
 
   async function remove(ws, id) { await ws.rmrf('/' + id); }
 
-  /** zip the project folder (optionally without .git / large media) */
-  async function exportZip(ws, id, { history = true, large = true } = {}) {
+  /** zip a project directory (optionally without .git / large media); `name` = folder in the zip */
+  async function exportDir(ws, dir, name, { history = true, large = true } = {}) {
     const zip = new JSZip();
-    const root = zip.folder(id);
-    const files = await ws.walk('/' + id, (rel) => (history || !rel.startsWith('.git')) && (large || !rel.startsWith('media/large')));
-    for (const rel of files) root.file(rel, await ws.fs.readFile('/' + id + '/' + rel));
+    const root = zip.folder(name);
+    const files = await ws.walk(dir || '', (rel) => (history || !rel.startsWith('.git')) && (large || !rel.startsWith('media/large')));
+    for (const rel of files) root.file(rel, await ws.fs.readFile((dir || '') + '/' + rel));
     return zip.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
   }
+  const exportZip = (ws, id, opts) => exportDir(ws, '/' + id, id, opts);
 
-  async function importZip(ws, blob, nameHint) {
+  /** read a project bundle: {entries, prefix, meta, name} */
+  async function readZip(blob) {
     const zip = await JSZip.loadAsync(blob);
     const entries = Object.values(zip.files).filter((f) => !f.dir);
     const pj = entries.find((f) => /(^|\/)project\.yaml$/.test(f.name) && !f.name.includes('.git/'));
-    if (!pj) throw new Error('No project.yaml found in the zip');
+    if (!pj) throw new Error('This zip does not contain a Choreo Helper project (no project.yaml)');
     const prefix = pj.name.slice(0, pj.name.length - 'project.yaml'.length);
     const meta = yaml.load(await pj.async('string'));
-    const id = await uniqueId(ws, (prefix.replace(/\/$/, '').split('/').pop()) || meta.title || nameHint || 'imported');
-    for (const f of entries) {
-      if (!f.name.startsWith(prefix)) continue;
-      await ws.writeBinary('/' + id + '/' + f.name.slice(prefix.length), await f.async('uint8array'));
-    }
+    return { entries: entries.filter((f) => f.name.startsWith(prefix)), prefix, meta, name: prefix.replace(/\/$/, '').split('/').pop() || meta.title };
+  }
+
+  /** unpack a project bundle into directory `dir` of `ws` ('' = the root of a chosen folder) */
+  async function importZipTo(ws, dir, blob) {
+    const z = await readZip(blob);
+    for (const f of z.entries) await ws.writeBinary((dir || '') + '/' + f.name.slice(z.prefix.length), await f.async('uint8array'));
+    return z;
+  }
+
+  /** import a bundle into browser storage as a new project; returns its id */
+  async function importZip(ws, blob, nameHint) {
+    const z = await readZip(blob);
+    const id = await uniqueId(ws, z.name || nameHint || 'imported');
+    await importZipTo(ws, '/' + id, blob);
     return id;
+  }
+
+  /** copy a whole project (files, media, history) to another place, e.g. "Save as" */
+  async function copyProject(srcWs, srcDir, dstWs, dstDir, onProgress) {
+    const files = await srcWs.walk(srcDir || '');
+    let n = 0;
+    for (const rel of files) {
+      const src = (srcDir || '') + '/' + rel, dst = (dstDir || '') + '/' + rel;
+      // big media: stream the File when the source is a folder
+      const data = srcWs.fs.getFile ? await srcWs.fs.getFile(src) : await srcWs.fs.readFile(src);
+      await dstWs.writeBinary(dst, data);
+      onProgress && onProgress(++n, files.length);
+    }
+    return files.length;
   }
 
   async function duplicate(ws, id, title) {
@@ -224,5 +254,5 @@ CH.Project = (() => {
     return nid;
   }
 
-  return Object.assign(Project, { list, create, open, remove, exportZip, importZip, duplicate, defaultMeta });
+  return Object.assign(Project, { list, create, open, remove, exportDir, exportZip, readZip, importZipTo, importZip, copyProject, duplicate, defaultMeta });
 })();

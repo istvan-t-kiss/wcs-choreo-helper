@@ -201,38 +201,70 @@ CH.fs = (() => {
     })[ext] || 'application/octet-stream';
   }
 
-  const supportsFolder = () => typeof window.showDirectoryPicker === 'function';
+  // ---------- project folders on the user's machine (File System Access API) ----------
+  // The picker always shows the file system of the computer running the browser, so this works
+  // the same whether the app is opened from file:// or served from a web server (https).
 
-  async function openFolderWorkspace(handle) {
-    return new Workspace('folder', handle.name, new FsaFS(handle));
-  }
+  /** folder access needs a Chromium browser and a secure page (https://, localhost or file://) */
+  const supportsFolder = () => typeof window.showDirectoryPicker === 'function' && window.isSecureContext !== false;
 
-  async function pickFolderWorkspace() {
-    const handle = await window.showDirectoryPicker({ id: 'choreo-workspace', mode: 'readwrite' });
-    await kv.set('workspaceHandle', handle);
-    await kv.set('workspaceKind', 'folder');
-    return openFolderWorkspace(handle);
-  }
+  /** ask the user for a folder (read/write) */
+  const pickFolder = () => window.showDirectoryPicker({ id: 'choreo-project', mode: 'readwrite', startIn: 'documents' });
 
-  /** Re-open the last folder. Needs a user gesture if permission must be re-granted. */
-  async function restoreFolderWorkspace(requestIfNeeded) {
-    const handle = await kv.get('workspaceHandle');
-    if (!handle) return null;
+  /** a workspace whose root is one project folder (project files live at '/project.yaml' …) */
+  const folderWorkspace = (handle) => new Workspace('folder', handle.name, new FsaFS(handle));
+
+  /** make sure we may write the folder; `request` must come from a user gesture */
+  async function ensurePermission(handle, request) {
     let perm = await handle.queryPermission({ mode: 'readwrite' });
-    if (perm !== 'granted' && requestIfNeeded) perm = await handle.requestPermission({ mode: 'readwrite' });
-    if (perm !== 'granted') return { needsPermission: true, name: handle.name };
-    return openFolderWorkspace(handle);
+    if (perm !== 'granted' && request) perm = await handle.requestPermission({ mode: 'readwrite' });
+    return perm === 'granted';
   }
 
+  async function isEmptyDir(handle) {
+    for await (const name of handle.keys()) if (name !== '.DS_Store' && name !== 'desktop.ini') return false;
+    return true;
+  }
+  async function hasEntry(handle, name) {
+    try { await handle.getFileHandle(name); return true; } catch (_) {}
+    try { await handle.getDirectoryHandle(name); return true; } catch (_) {}
+    return false;
+  }
+  /** sub-folders that contain a project.yaml */
+  async function projectSubfolders(handle) {
+    const out = [];
+    for await (const [name, h] of handle.entries()) {
+      if (h.kind === 'directory' && !name.startsWith('.') && (await hasEntry(h, 'project.yaml'))) out.push(h);
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  // recent project folders (the handles are remembered in IndexedDB)
+  const recentList = async () => (await kv.get('recentProjects')) || [];
+  async function addRecent(handle, title) {
+    const list = [];
+    for (const r of await recentList()) if (!(await r.handle.isSameEntry(handle).catch(() => false))) list.push(r);
+    list.unshift({ handle, name: handle.name, title: title || handle.name, opened: Date.now() });
+    await kv.set('recentProjects', list.slice(0, 15));
+  }
+  async function forgetRecent(handle) {
+    const list = [];
+    for (const r of await recentList()) if (!(await r.handle.isSameEntry(handle).catch(() => false))) list.push(r);
+    await kv.set('recentProjects', list);
+  }
+
+  // ---------- fallback: projects stored inside the browser (IndexedDB) ----------
   let browserWs;
   async function openBrowserWorkspace() {
     if (!browserWs) {
       const lfs = new LightningFS('choreo-helper');
       browserWs = new Workspace('browser', 'Browser storage', lfs.promises);
     }
-    await kv.set('workspaceKind', 'browser');
     return browserWs;
   }
 
-  return { FsaFS, Workspace, supportsFolder, pickFolderWorkspace, restoreFolderWorkspace, openBrowserWorkspace, guessMime, norm };
+  return {
+    FsaFS, Workspace, supportsFolder, pickFolder, folderWorkspace, ensurePermission, isEmptyDir, hasEntry,
+    projectSubfolders, recentList, addRecent, forgetRecent, openBrowserWorkspace, guessMime, norm,
+  };
 })();

@@ -11,20 +11,90 @@
     lastCommitAt: Date.now(), dirtySinceCommit: false,
   };
 
-  // ---------------- workspace & project lifecycle ----------------
-  app.setWorkspace = async (ws) => {
-    await app.closeProject();
-    app.ws = ws;
-    document.title = 'Choreo Helper';
-  };
+  // ---------------- project lifecycle ----------------
+  // A project lives either in a folder the user picked on this computer (app.handle set, the
+  // workspace root IS the project folder, project dir '') or – as a fallback for browsers without
+  // folder access – inside the browser's storage (dir '/<id>').
 
-  app.openProject = async (id) => {
+  /** open a project from a workspace */
+  app.openProjectAt = async (ws, dir, id, handle = null) => {
     await app.closeProject();
-    const p = await CH.Project.open(app.ws, id);
+    const p = await CH.Project.open(ws, id, dir);
+    app.ws = ws;
+    app.handle = handle;
+    updateLocation();
     attach(p);
     $$('dialog.browser-dlg').forEach((d) => d.close_ && d.close_(true));
-    await kv.set('lastProject:' + app.ws.kind + ':' + app.ws.name, id);
+    if (handle) {
+      await CH.fs.addRecent(handle, p.meta.title);
+      await kv.set('lastOpened', { kind: 'folder' });
+    } else await kv.set('lastOpened', { kind: 'browser', id });
   };
+
+  /** open a project kept in browser storage */
+  app.openProject = async (id) => app.openProjectAt(await CH.fs.openBrowserWorkspace(), '/' + id, id);
+
+  /**
+   * Open the project in a chosen folder. Returns true when opened, or {candidates: [handles]} when
+   * the folder contains several project folders (the caller lets the user pick one), or false.
+   * `request` asks for permission again (must run inside a click handler).
+   */
+  app.openFolder = async (handle, { request = true } = {}) => {
+    if (!(await CH.fs.ensurePermission(handle, request))) { toast(`No permission to use the folder “${handle.name}”`, 'warn'); return false; }
+    if (await CH.fs.hasEntry(handle, 'project.yaml')) {
+      await app.openProjectAt(CH.fs.folderWorkspace(handle), '', handle.name, handle);
+      return true;
+    }
+    const subs = await CH.fs.projectSubfolders(handle);
+    if (subs.length === 1) return app.openFolder(subs[0], { request: false });
+    if (subs.length) return { candidates: subs };
+    toast(`“${handle.name}” does not contain a Choreo Helper project (no project.yaml)`, 'warn', 5000);
+    return false;
+  };
+
+  /**
+   * Let the user choose where a (new or copied) project is stored. An empty folder is used as it
+   * is; in a non-empty folder a new sub-folder named after the project is created.
+   * Returns the project folder handle, or null when cancelled.
+   */
+  app.chooseProjectFolder = async (title, purpose = 'Store the project') => {
+    let dir;
+    try { dir = await CH.fs.pickFolder(); } catch (e) { if (e.name === 'AbortError') return null; throw e; }
+    if (!(await CH.fs.ensurePermission(dir, true))) { toast('No write permission for that folder', 'error'); return null; }
+    if (await CH.fs.isEmptyDir(dir)) return dir;
+    if (await CH.fs.hasEntry(dir, 'project.yaml')) {
+      await CH.util.modal({ title: purpose, body: h('p', `“${dir.name}” already contains a project. Choose an empty folder, or the folder in which a new project folder should be created.`) });
+      return null;
+    }
+    const base = CH.util.slugify(title);
+    let name = base, i = 2;
+    while (await CH.fs.hasEntry(dir, name)) name = base + '-' + i++;
+    const ok = await CH.util.confirm(purpose, `The folder “${dir.name}” is not empty, so the project will be stored in a new folder “${dir.name}/${name}”.`, 'Create folder');
+    return ok ? dir.getDirectoryHandle(name, { create: true }) : null;
+  };
+
+  /** Save the current project (files, media and history) to another folder and continue there. */
+  app.saveAs = async () => {
+    const p = app.project;
+    if (!p) return;
+    if (!CH.fs.supportsFolder()) return CH.browser.saveZip();
+    const handle = await app.chooseProjectFolder(p.meta.title, 'Save project as');
+    if (!handle) return;
+    if (app.handle && (await handle.isSameEntry(app.handle))) return toast('That is the current project folder', 'info');
+    await p.commit('Before “save as”');
+    toast('Copying the project…', 'info', 2000);
+    const dst = CH.fs.folderWorkspace(handle);
+    const n = await CH.Project.copyProject(app.ws, p.dir, dst, '');
+    await app.openProjectAt(dst, '', handle.name, handle);
+    toast(`Saved ${n} files to “${handle.name}” – you are now working there`, 'ok', 5000);
+  };
+
+  function updateLocation() {
+    const el = $('#project-location');
+    if (!el) return;
+    if (app.handle) { el.textContent = '📁 ' + app.handle.name; el.title = 'Project folder on this computer: ' + app.handle.name + ' (all files, media and history are stored there)'; }
+    else { el.textContent = '🗄 in browser'; el.title = 'Stored inside this browser – use “Save as…” to store it in a folder (or as a .zip)'; }
+  }
 
   app.closeProject = async () => {
     const p = app.project;
@@ -270,6 +340,8 @@
       toast(oid ? 'Version saved' : 'Nothing changed since the last version', oid ? 'ok' : 'info');
     };
     $('#btn-save-version').addEventListener('click', saveVersion);
+    $('#btn-save-as').addEventListener('click', () => app.saveAs());
+    $('#project-location').addEventListener('click', () => CH.browser.open());
     $('#project-title').addEventListener('change', (e) => { app.project.meta.title = e.target.value.trim() || 'Untitled'; app.project.touch('meta'); });
 
     $('#btn-song-load').addEventListener('click', () => {
@@ -347,22 +419,18 @@
     wire();
     document.body.classList.add('no-project');
 
-    // restore last workspace & project
-    const kind = await kv.get('workspaceKind');
-    let ws = null;
-    if (kind === 'folder' && CH.fs.supportsFolder()) {
-      const r = await CH.fs.restoreFolderWorkspace(false).catch(() => null);
-      if (r && !r.needsPermission) ws = r;
-    } else if (kind === 'browser' || (!kind && !CH.fs.supportsFolder())) {
-      ws = await CH.fs.openBrowserWorkspace();
-    }
-    if (ws) {
-      app.ws = ws;
-      const last = await kv.get('lastProject:' + ws.kind + ':' + ws.name);
-      if (last && (await ws.exists('/' + last + '/project.yaml'))) {
-        try { await app.openProject(last); return; } catch (e) { console.warn(e); toast('Could not open the last project: ' + e.message, 'warn'); }
+    // re-open the last project – a folder only if the browser still grants access without asking
+    // (otherwise the project browser offers a one-click "Open" that asks for permission)
+    const last = await kv.get('lastOpened');
+    try {
+      if (last && last.kind === 'folder' && CH.fs.supportsFolder()) {
+        const recent = (await CH.fs.recentList())[0];
+        if (recent && (await CH.fs.ensurePermission(recent.handle, false)) && (await app.openFolder(recent.handle, { request: false })) === true) return;
+      } else if (last && last.kind === 'browser') {
+        const bws = await CH.fs.openBrowserWorkspace();
+        if (await bws.exists('/' + last.id + '/project.yaml')) { await app.openProject(last.id); return; }
       }
-    }
+    } catch (e) { console.warn(e); toast('Could not open the last project: ' + e.message, 'warn'); }
     CH.browser.open({ required: true });
   }
 

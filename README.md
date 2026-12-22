@@ -22,23 +22,48 @@ from disk: open `index.html` in a browser, with no install, build step or web se
   and snippets play from there.
 - **Projects** are plain folders with YAML and text files, and each one has its **own git
   repository**: save version, restore, fork a variant, merge variants, and a history graph.
-- **Cloud.** You can keep the workspace in a Dropbox/Drive sync folder, or upload and download
+- **Storage on your computer.** When you create, open or *save as* a project, you choose its
+  folder with the browser's folder picker. That always happens on the computer running the
+  browser, even when the app is served from a web server.
+- **Cloud.** You can keep project folders in a Dropbox/Drive sync folder, or upload and download
   project bundles directly to Dropbox or Google Drive.
 
 ## Getting started
 
 1. Open `index.html` by double‑clicking it, or drag it into a browser window.
-2. Pick a storage option:
-   - **📁 Workspace folder** (Chrome, Edge, Brave, Opera): projects are real folders on your disk.
-     This is the recommended option.
-   - **🗄 Browser storage** (any browser, including Firefox and Safari): projects live inside the
-     browser. Use **Export** to make backups or move projects to another machine.
-3. Click **✨ Example project** to try things out, or **＋ New project**.
+2. Click **＋ New project…** (or **✨ Example project**), then choose the **folder on your
+   computer** where the project should be stored. The project and all its media live in that
+   folder. If you pick an empty folder, it's used as is. If the folder isn't empty, a new
+   sub‑folder named after the project is created inside it.
+3. Next time, use **📂 Open project folder…** or the **Recent project folders** list. If you pick a
+   folder that contains several projects, the app lets you choose one. **🗜 Open .zip file…**
+   unpacks a project bundle into a folder you choose.
 4. Load the song (a link or **📂 Local file…**). Set the **BPM**, either typed in or with *Tap tempo*
    (key `t`). Then set **Count 1 at**: play the song and press *⏱ = now* on the first count of the
    first line. Use the − / + buttons to fine‑tune.
 
 Keyboard shortcuts: `Space` play/pause · `t` tap tempo · `Ctrl/Cmd+S` save a version.
+
+### Where projects are stored
+
+- Every project is **its own folder on the computer that runs the browser**. You choose it with
+  the browser's folder picker when you create, open or **📁 Save as…** a project. Changes are
+  saved there automatically, about a second after each edit.
+- This uses the browser's File System Access API, so it works the same whether you open
+  `index.html` from disk or the app is **hosted on a web server**: files are only ever written
+  to the user's own machine and nothing is uploaded. Hosting needs `https://` (or `localhost`),
+  because browsers allow folder access only on secure pages.
+- **📁 Save as…** (top bar) copies the whole project to another folder, including its files,
+  media and version history, and continues working there. Use it to make a copy or to move a
+  project to a USB stick or a synced cloud folder.
+- The top bar shows where the open project lives (📁 *folder name*); click it to open the
+  project browser. **Recent project folders** remembers folders you opened. After the browser
+  restarts, it may ask you once more to allow access when you click *Open*.
+- **⬇ Save .zip** downloads a project bundle, for backups or for sharing.
+- **Browsers without folder access** (Firefox, Safari, or the app served over plain `http://`)
+  keep projects inside the browser's storage. Use **⬇ Save .zip** to store them as files and
+  **🗜 Open .zip file…** to load them again. When folder access is available, projects stored in
+  the browser can be moved with **📁 Save to folder…**.
 
 ## Lyrics format (`lyrics.txt`)
 
@@ -138,14 +163,13 @@ counts of their line.
 ## Project folder layout
 
 ```
-my-workspace/
-  my-choreo/
-    project.yaml     title, song source, BPM, count‑1 offset, timing defaults, notes
-    lyrics.txt       lyrics + sections + {beat} markers
-    ideas.yaml       ideas (tree via `parent`), status, tags, media, links to lyrics/time
-    media/           pictures and small clips (versioned)
-    media/large/     song files and big videos (≥ 15 MB). Git‑ignored, but kept in the folder and in exports
-    .git/            the history
+my-choreo/           ← the folder you chose for the project
+  project.yaml     title, song source, BPM, count‑1 offset, timing defaults, notes
+  lyrics.txt       lyrics + sections + {beat} markers
+  ideas.yaml       ideas (tree via `parent`), status, tags, media, links to lyrics/time
+  media/           pictures and small clips (versioned)
+  media/large/     song files and big videos (≥ 15 MB). Git‑ignored, but kept in the folder and in exports
+  .git/            the history
 ```
 
 Every file is plain text and diff‑friendly, so you can edit it by hand. Use **☰ Projects → Open**
@@ -167,17 +191,17 @@ struck through).
     id, and YAML settings are merged field by field. When both sides changed the same thing, the
     side you prefer wins, and the app lists those decisions afterwards.
 
-**Advanced users:** a workspace folder project is a normal git repository (default branch
+**Advanced users:** every project folder is a normal git repository (default branch
 `main`), so `git log`, `git diff`, GitHub Desktop, pushing to a remote and so on all work. Commit
 or switch branches with the app closed, or reload the project afterwards. Browser‑storage
-projects contain the same repository, and **Export** (with history) gives you a zip of it.
+projects contain the same repository, and **⬇ Save .zip** (with history) gives you a zip of it.
 
 ## Cloud storage
 
-**Easiest: no setup.** Choose a workspace folder *inside* your Dropbox, Google Drive or OneDrive
+**Easiest: no setup.** Store your project folders *inside* your Dropbox, Google Drive or OneDrive
 desktop sync folder. Everything, including the history, syncs automatically.
 
-**Direct upload/download of bundles** (☰ Projects → ☁ Upload / ☁ Cloud). A page opened from
+**Direct upload/download of bundles** (☰ Projects → ☁ Upload / ☁ Cloud; a downloaded bundle is unpacked into a folder you choose). A page opened from
 `file://` can't complete an OAuth sign‑in redirect, so paste an access token in **⚙ Settings**.
 The token is stored only in this browser.
 
@@ -191,8 +215,9 @@ The token is stored only in this browser.
   one when uploads start failing with 401.
 
 Bundles are `<project>.choreo.zip` files that contain the whole project folder, including its
-history. Downloading one imports it into the current workspace (as a copy or replacing the
-existing project).
+history. **⬇ Download & open…** unpacks one into a folder you choose and opens it. In browsers
+without folder access, it's stored in the browser instead, as a copy or replacing the existing
+project.
 
 ## Notes and limitations
 
@@ -206,10 +231,13 @@ existing project).
 - **Spotify** embeds play 30‑second previews unless you're signed in to Spotify in the same
   browser. Seeking and position tracking come from Spotify's embed API.
 - **Other streaming sites** that can't be embedded open in a new tab, and a manual clock drives the counts.
-- **Folder workspaces** need the File System Access API, which Chromium‑based browsers support.
-  Other browsers use browser storage.
-- The first time after a browser restart, click **🔓 Re‑open "folder"** in the project browser to
-  grant access to the folder again. This is a browser security rule.
+- **Project folders** need the File System Access API, which Chromium‑based browsers (Chrome,
+  Edge, Brave, Opera) support on secure pages (`https://`, `localhost` or `file://`). Other
+  browsers use browser storage with .zip save and open.
+- After a browser restart, opening a recent project may ask you once to allow access to its folder
+  again. This is a browser security rule. Browsers refuse a few protected locations,
+  such as system folders, and the picker tells you when that happens. Pick or create a
+  sub‑folder instead.
 
 ## Tech
 
