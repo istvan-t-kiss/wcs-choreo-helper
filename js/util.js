@@ -89,7 +89,7 @@ CH.util = (() => {
   }
 
   const yaml = {
-    dump: (obj) => jsyaml.dump(obj, { lineWidth: 100, noRefs: true, sortKeys: false }),
+    dump: (obj, opts) => jsyaml.dump(obj, Object.assign({ lineWidth: 100, noRefs: true, sortKeys: false }, opts)),
     load: (txt) => jsyaml.load(txt) || {},
   };
 

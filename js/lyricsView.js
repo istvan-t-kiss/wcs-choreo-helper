@@ -272,7 +272,7 @@ CH.lyricsView = (() => {
     // counts: all the same width
     const grid = h('div.lgrid', { style: { gridTemplateColumns: `repeat(${B}, minmax(0, 1fr))` } });
     for (let i = 0; i < B; i++) {
-      const t = r.start != null ? r.start + i * r.beatDur : null;
+      const t = model.timeline ? model.timeline.beatToTime(r.startBeat + i) : null;
       let linked = null;
       if (t != null && idx.times.length) {
         const ids = idx.times.filter((x) => t + r.beatDur > x.start && t < x.end).map((x) => x.id);
@@ -281,7 +281,7 @@ CH.lyricsView = (() => {
       const label = r.countStyle === 'bar' ? (i % r.beatsPerBar) + 1 : i + 1;
       grid.appendChild(h('div.count' + (i % r.beatsPerBar === 0 ? '.bar' : '') + (linked ? '.tlinked' : '') + (held.has(i) ? '.held' : ''), {
         dataset: { row: r.index, beat: i + 1, t: t != null ? t : '', ideas: linked ? linked.join(',') : '' },
-        title: (t != null ? fmtTime(t, 2) + ' – click to play from here, shift+click to select a time range' : 'Set the BPM to enable timing') + (linked ? `\n${linked.length} idea(s) at this time` : ''),
+        title: (t != null ? fmtTime(t, 2) + ' – click to play from here, shift+click to select a time range, Ctrl/⌘+click while playing: “this count is now” (tempo anchor)' : 'Set the BPM to enable timing') + (linked ? `\n${linked.length} idea(s) at this time` : ''),
       }, String(label)));
     }
     const hasPins = r.line && (r.line.shift || r.line.words.some((w) => w.explicit && !w.locked));
@@ -329,6 +329,7 @@ CH.lyricsView = (() => {
     if (reset) { app.project.lyrics = L.clearBeats(app.project.lyrics, +reset.dataset.reset); app.project.touch('lyrics'); return; }
     const count = e.target.closest('.count');
     if (count && pick) { finishPick(count, e); return; }
+    if (count && (e.ctrlKey || e.metaKey) && app.tempo) { app.tempo.anchorCountNow(+count.dataset.row, +count.dataset.beat); return; }
     if (count) {
       const t = count.dataset.t === '' ? null : +count.dataset.t;
       if (e.shiftKey && countSel != null && t != null) {
@@ -434,7 +435,7 @@ CH.lyricsView = (() => {
   // ---------- fine timing of selected words ----------
   let pick = null; // {mode: 'move'|'stretch', sel}
 
-  const timingOf = () => Object.assign({}, app.project.meta.timing, { bpm: app.project.meta.song.bpm, offset: app.project.meta.song.offset });
+  const timingOf = () => Object.assign({}, app.project.meta.timing, { bpm: app.project.meta.song.bpm, offset: app.project.meta.song.offset, tempoMap: app.project.meta.song.tempoMap });
 
   const rippleOn = () => CH.settings.get('ripple') !== false;
 

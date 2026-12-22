@@ -76,6 +76,7 @@ CH.players = (() => {
   class Html5Player extends Base {
     constructor(container, source, opts) {
       super(container, source, opts);
+      this.liveTime = true; // time() is exact at any moment (the app clock reads it every frame)
       const isAudio = (source.mime || '').startsWith('audio') || /\.(mp3|m4a|wav|ogg|oga|flac|aac)(\?|#|$)/i.test(source.url || source.name || '');
       this.el = h(isAudio ? 'audio' : 'video', { controls: true, preload: 'metadata', playsInline: true, src: source.blobUrl || source.url });
       this.el.className = 'media-el ' + (isAudio ? 'audio' : 'video');
@@ -105,6 +106,7 @@ CH.players = (() => {
   class YouTubePlayer extends Base {
     constructor(container, source, opts) {
       super(container, source, opts);
+      this.liveTime = true; // getCurrentTime() is exact at any moment (the app clock reads it every frame)
       const host = h('div');
       const wrap = h('div.embed-wrap', host);
       container.appendChild(wrap);
@@ -211,6 +213,7 @@ CH.players = (() => {
   class LinkPlayer extends Base {
     constructor(container, source, opts) {
       super(container, source, opts);
+      this.liveTime = true; // its own clock: time() is exact at any moment
       container.appendChild(h('div.link-player',
         h('p', 'This site cannot be embedded/controlled. Open it in another tab and use the manual clock here to follow the counts.'),
         h('a', { href: source.url, target: '_blank', rel: 'noopener' }, source.url + ' ↗')));

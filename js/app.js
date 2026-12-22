@@ -134,7 +134,7 @@
       app.dirtySinceCommit = true;
       setStatus('unsaved');
       if (what === 'meta') { $('#project-title').value = p.meta.title; document.title = p.meta.title + ' – Choreo Helper'; syncSongBar(); return; }
-      if (what === 'song') { syncSongBar(); reparse(); app.lyricsView.render(); return; }
+      if (what === 'song') { reparse(); syncSongBar(); app.lyricsView.render(); return; }
       reparse();
       if (what === 'lyrics-text') { app.ideasView.render(); return; }
       if (what !== 'ideas') app.lyricsView.render();
@@ -153,8 +153,7 @@
 
   function reparse() {
     const p = app.project;
-    const timing = Object.assign({}, p.meta.timing, { bpm: p.meta.song.bpm, offset: p.meta.song.offset });
-    app.model = L.parse(p.lyrics, timing);
+    app.model = L.parse(p.lyrics, timingNow());
     relocateLinks();
   }
 
@@ -242,8 +241,11 @@
       }
     }
     const pl = app.player = CH.players.create(host, src, {});
-    pl.on('time', (t) => onTime(t));
-    pl.on('state', (playing) => { $('#btn-play').textContent = playing ? '⏸' : '▶'; if (!playing) metronome.stop(); });
+    attachClock(pl);
+    pl.on('state', (playing) => {
+      $('#btn-play').textContent = playing ? '⏸' : '▶';
+      if (!playing && tempoTools.isRecording()) tempoTools.stopRecord();
+    });
     pl.on('error', (code) => {
       if (code === 153 || code === 150 || code === 101) host.appendChild(h('div.warn.small', `YouTube refused to play this video here (error ${code}). Use “Open on YouTube”, a local copy of the audio, or run the app from a local web server (see README).`));
     });
@@ -251,26 +253,121 @@
     pl.ready.then(() => { if (rate !== 1) pl.setRate(rate); });
   }
 
-  let lastTimeShown = -1;
-  function onTime(t) {
-    if (Math.abs(t - lastTimeShown) >= 0.05) { $('#song-time').textContent = fmtTime(t) + (app.player && app.player.duration() ? ' / ' + fmtTime(app.player.duration(), 0) : ''); lastTimeShown = t; }
-    app.lyricsView.setTime(t);
-    metronome.onTime(t);
-  }
+  // ---------------- playback clock ----------------
+  // Players report their position irregularly (an <audio> element only ~4×/s, Spotify ~1×/s).
+  // The clock below runs on every animation frame: it extrapolates from the last known position
+  // with the playback rate, follows players that can be asked at any time (local files, YouTube)
+  // every frame, slews gently towards each new report and only jumps on a real seek. The count
+  // highlight and the metronome both follow this one clock.
+  const clock = {
+    base: 0, at: 0, playing: false, rate: 1,
+    now() { return this.playing ? this.base + ((performance.now() - this.at) / 1000) * this.rate : this.base; },
+    set(t) { this.base = t; this.at = performance.now(); },
+    report(t) {
+      if (t == null || isNaN(t)) return;
+      if (!this.playing) { this.set(t); return; }
+      const pred = this.now(), err = t - pred;
+      if (Math.abs(err) > 0.25) this.set(t); // seek, stall or buffering: jump
+      else { this.base = pred + err * 0.12; this.at = performance.now(); } // smooth out jitter
+    },
+  };
+  app.clock = clock;
 
-  app.time = () => (app.player ? app.player.time() : 0);
+  let lastTimeShown = -1, lastFrameT = null;
+  function onTime(t) {
+    if (Math.abs(t - lastTimeShown) >= 0.05) {
+      $('#song-time').textContent = fmtTime(t) + (app.player && app.player.duration() ? ' / ' + fmtTime(app.player.duration(), 0) : '');
+      lastTimeShown = t;
+      showLocalTempo(t);
+    }
+    app.lyricsView.setTime(t);
+  }
+  (function frame() {
+    requestAnimationFrame(frame);
+    const pl = app.player;
+    if (!pl) return;
+    if (clock.playing && pl.liveTime) clock.report(pl.time());
+    const t = clock.now();
+    if (t !== lastFrameT) { lastFrameT = t; onTime(t); }
+  })();
+
+  app.time = () => clock.now();
   app.seek = (t, play) => {
     if (!app.player) { toast('Load a song first', 'warn'); return; }
-    app.player.seek(Math.max(0, t));
+    t = Math.max(0, t);
+    app.player.seek(t);
+    clock.set(t);
+    metronome.reset();
     if (play) app.player.play();
-    onTime(t);
   };
   app.following = () => $('#follow').checked;
 
+  /** connect a newly created player to the clock */
+  function attachClock(pl) {
+    clock.playing = false;
+    clock.rate = +$('#song-rate').value || 1;
+    clock.set(0);
+    pl.on('time', (t) => { if (!pl.liveTime || !clock.playing) clock.report(t); });
+    pl.on('state', (playing) => {
+      clock.set(pl.time());
+      clock.playing = playing;
+      metronome.reset();
+    });
+  }
+
+  // ---------------- metronome ----------------
+  // Clicks are scheduled ahead on the audio hardware clock (Web Audio), mapped from the song's
+  // beat timeline through the playback clock – sample-accurate, no timer jitter.
+  const metronome = (() => {
+    let ac = null, next = null;
+    function click(when, level) {
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.frequency.value = level === 2 ? 1500 : level === 1 ? 1200 : 900;
+      g.gain.setValueAtTime(0.0001, when);
+      g.gain.exponentialRampToValueAtTime(0.28, when + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.0001, when + 0.05);
+      o.connect(g).connect(ac.destination);
+      o.start(when); o.stop(when + 0.06);
+    }
+    function tick() {
+      const m = app.model;
+      if (!$('#metronome').checked || !app.player || !clock.playing || !m || !m.timeline) { next = null; return; }
+      if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)();
+      if (ac.state === 'suspended') ac.resume();
+      const tl = m.timeline, now = clock.now(), ahead = 0.15 * clock.rate;
+      const cur = tl.timeToBeat(now);
+      if (next == null || next < cur - 1 || next > cur + 2) next = Math.max(0, Math.ceil(cur - 0.001));
+      for (; next < m.totalBeats; next++) {
+        const bt = tl.beatToTime(next);
+        if (bt > now + ahead) break;
+        if (bt < now - 0.02) continue; // already past
+        const r = m.rows[L.rowIndexAt(m.rows, next)], i = next - r.startBeat;
+        click(ac.currentTime + Math.max(0, (bt - now) / clock.rate), i === 0 ? 2 : i % r.beatsPerBar === 0 ? 1 : 0);
+      }
+    }
+    setInterval(tick, 25);
+    return { reset() { next = null; } };
+  })();
+
   function syncSongBar() {
     const p = app.project; if (!p) return;
-    $('#song-bpm').value = p.meta.song.bpm || '';
-    $('#song-offset').value = fmtTime(p.meta.song.offset || 0, 2);
+    const s = p.meta.song, mapped = !!(s.tempoMap && s.tempoMap.length);
+    $('#song-bpm').value = s.bpm || '';
+    $('#song-bpm').title = mapped ? 'Average tempo – this song has a tempo map (variable tempo); typing a BPM here replaces the map' : 'Tempo in beats per minute';
+    $('#song-offset').value = fmtTime(count1Time(), 2);
+    $('#tempo-mode').textContent = mapped ? `〰 tempo map · ${s.tempoMap.length} anchors` : '';
+    $('#tempo-mode').hidden = !mapped;
+    $('#btn-detect').disabled = !detectableSource();
+    $('#btn-detect').title = detectableSource()
+      ? 'Detect the beats and tempo (also changing tempo) from the song audio'
+      : 'Beat detection needs the audio: use a local file or a direct audio link. For YouTube / Spotify / Vimeo use “Tap along” (Tempo…) or anchors (A key).';
+  }
+  function showLocalTempo(t) {
+    const el = $('#bpm-now');
+    const m = app.model, s = app.project && app.project.meta.song;
+    if (!el || !m || !s || !(s.tempoMap && s.tempoMap.length)) { if (el) el.textContent = ''; return; }
+    const bpm = CH.tempo.bpmAt(m.timeline, t);
+    el.textContent = bpm ? `♩ ${bpm.toFixed(1)}` : '';
   }
 
   function setSource(src) {
@@ -279,9 +376,189 @@
     loadSong();
   }
 
-  // tap tempo
+  // ---------------- tempo tools ----------------
+  const tempoTools = app.tempo = (() => {
+    const song = () => app.project.meta.song;
+    const spb = () => 60 / (song().bpm || 120);
+
+    /** anchors of the current timing (constant tempo = anchor at count 1) */
+    function anchors() {
+      const s = song();
+      if (s.tempoMap && s.tempoMap.length) return s.tempoMap.map((a) => ({ beat: a.beat, time: a.time }));
+      return s.bpm ? [{ beat: 0, time: s.offset || 0 }] : [];
+    }
+
+    /** store anchors: 2 anchors = a constant tempo (BPM + count 1), more = a tempo map */
+    function store(list, why) {
+      const s = song();
+      list = list.slice().sort((a, b) => a.beat - b.beat).map((a) => ({ beat: Math.round(a.beat), time: +(+a.time).toFixed(3) }));
+      // drop anchors that would make time run backwards
+      const clean = [];
+      for (const a of list) {
+        const p = clean[clean.length - 1];
+        if (p && p.beat === a.beat) clean[clean.length - 1] = a;
+        else if (!p || a.time > p.time + 0.05) clean.push(a);
+      }
+      if (clean.length >= 3) {
+        const c = CH.tempo.asConstant(clean, 0.004);
+        if (c) { Object.assign(s, { bpm: c.bpm, offset: c.offset }); delete s.tempoMap; }
+        else {
+          s.tempoMap = clean;
+          const f = clean[0], l = clean[clean.length - 1];
+          s.bpm = +((60 * (l.beat - f.beat)) / (l.time - f.time)).toFixed(2);
+          s.offset = +(f.time - f.beat * ((l.time - f.time) / (l.beat - f.beat))).toFixed(3);
+        }
+      } else if (clean.length === 2) {
+        const [p, q] = clean, d = (q.time - p.time) / (q.beat - p.beat);
+        Object.assign(s, { bpm: +(60 / d).toFixed(2), offset: +(p.time - p.beat * d).toFixed(3) });
+        delete s.tempoMap;
+      } else if (clean.length === 1) {
+        s.offset = +(clean[0].time - clean[0].beat * spb()).toFixed(3);
+        delete s.tempoMap;
+      }
+      app.project.touch('song');
+      metronome.reset();
+      if (why) toast(why, 'ok', 4000);
+    }
+
+    function describe(k) {
+      const m = app.model, r = m.rows[L.rowIndexAt(m.rows, k)];
+      return `${r.section.name} line ${r.lineInVerse + 1}${r.rep ? ' (repeat)' : ''}, count ${k - r.startBeat + 1}`;
+    }
+
+    /** “count k is happening at time t” */
+    function setAnchor(k, t) {
+      const s = song();
+      if (!s.bpm && !(s.tempoMap && s.tempoMap.length)) {
+        if (k === 0) { s.offset = +t.toFixed(3); app.project.touch('song'); toast('Count 1 set – now set the BPM (or tap / detect it)', 'info'); return; }
+        toast('Set a BPM first (type it, tap it or use 🎯 Detect) – then anchors refine it', 'warn', 5000);
+        return;
+      }
+      const list = anchors().filter((a) => a.beat !== k);
+      if (list.length === 1 && list[0].beat === 0 && k !== 0 && !(s.tempoMap && s.tempoMap.length)) {
+        // constant tempo: an anchor at a later count refines the BPM, count 1 stays
+      }
+      list.push({ beat: k, time: t });
+      store(list);
+      const bpm = CH.tempo.bpmAt(L.parse(app.project.lyrics, timingNow()).timeline, t);
+      toast(`⚓ ${describe(k)} is at ${fmtTime(t, 2)}${bpm ? ` · tempo here ${bpm.toFixed(1)} BPM` : ''}`, 'ok', 3500);
+    }
+
+    function anchorNearestNow() {
+      const tl = app.model && app.model.timeline;
+      const t = clock.now();
+      if (!app.player) return toast('Load and play the song first', 'warn');
+      const k = tl ? Math.max(0, Math.round(tl.timeToBeat(t))) : 0;
+      setAnchor(k, t);
+    }
+    function anchorCountNow(rowIndex, beat) {
+      if (!app.player) return toast('Load and play the song first', 'warn');
+      setAnchor(app.model.rows[rowIndex].startBeat + beat - 1, clock.now());
+    }
+
+    /** move all counts one beat later (+1) or earlier (-1) against the music */
+    function shiftBeats(d) {
+      const s = song();
+      if (s.tempoMap && s.tempoMap.length) { s.tempoMap = s.tempoMap.map((a) => ({ beat: a.beat - d, time: a.time })); app.project.touch('song'); }
+      else if (s.bpm) { s.offset = +((s.offset || 0) + d * spb()).toFixed(3); app.project.touch('song'); }
+      metronome.reset();
+    }
+    /** move all counts by dt seconds */
+    function nudge(dt) {
+      const s = song();
+      if (s.tempoMap && s.tempoMap.length) s.tempoMap = s.tempoMap.map((a) => ({ beat: a.beat, time: +(a.time + dt).toFixed(3) }));
+      s.offset = Math.round(((s.offset || 0) + dt) * 1000) / 1000;
+      app.project.touch('song');
+      metronome.reset();
+    }
+
+    // tap along: record the beats while the song plays → anchors
+    let recording = null;
+    function toggleRecord() {
+      if (recording) return stopRecord();
+      if (!app.player) return toast('Load the song first', 'warn');
+      recording = [];
+      document.body.classList.add('tap-recording');
+      $('#btn-tap').textContent = '⏺ Tap the beat (T)';
+      toast('Play the song and tap T (or the button) on every beat; press ⏺ again or pause to finish', 'info', 6000);
+      if (!app.player.isPlaying()) app.player.play();
+    }
+    function stopRecord() {
+      const taps = recording;
+      recording = null;
+      document.body.classList.remove('tap-recording');
+      $('#btn-tap').textContent = 'Tap tempo';
+      if (!taps || taps.length < 4) { toast('Too few taps – tap at least 4 beats', 'warn'); return; }
+      const pts = CH.tempo.fromTaps(taps, app.model && app.model.timeline);
+      const before = JSON.stringify([song().bpm, song().offset, song().tempoMap]);
+      store(CH.tempo.mergeAnchors(anchors(), pts));
+      app.project.commit('Tempo from tapping');
+      if (before !== JSON.stringify([song().bpm, song().offset, song().tempoMap])) {
+        toast(`Tempo updated from ${taps.length} taps (${describe(pts[0].beat)} … ${describe(pts[pts.length - 1].beat)})`, 'ok', 5000);
+      }
+    }
+    function tap() {
+      if (recording) { recording.push(clock.now()); $('#btn-tap').textContent = `⏺ ${recording.length} taps`; return; }
+      tapTempo();
+    }
+
+    // automatic detection from the audio
+    async function detect() {
+      const s = song(), src = s.source;
+      if (!detectableSource()) return toast('Beat detection needs a local audio/video file or a direct audio link', 'warn', 5000);
+      let blob;
+      try {
+        if (src.kind === 'local') blob = await app.project.ws.readBlob(app.project.path(src.file), src.mime);
+        else blob = await (await fetch(src.url)).blob();
+      } catch (e) {
+        return toast('Could not read the audio (' + e.message + '). Download the file and use “Local file…”.', 'error', 7000);
+      }
+      const t0 = performance.now();
+      const progress = h('div.toast.info', 'Analysing the song…');
+      ($('#toasts') || document.body).appendChild(progress);
+      try {
+        await app.project.commit('Before tempo detection');
+        const bpb = CH.lyrics.parseMeter(app.project.meta.timing.meter).beatsPerBar;
+        const res = await CH.tempo.detect(blob, (msg) => { progress.textContent = '🎯 ' + msg; }, { beatsPerBar: bpb });
+        const fit = CH.tempo.fromBeats(res.beats, s.offset || 0);
+        Object.assign(s, { bpm: fit.bpm, offset: fit.offset });
+        if (fit.map) s.tempoMap = fit.map; else delete s.tempoMap;
+        app.project.touch('song');
+        metronome.reset();
+        await app.project.commit(`Tempo detected: ${fit.map ? 'variable, ' + fit.map.length + ' anchors' : fit.bpm + ' BPM'}`);
+        const range = fit.map ? (() => {
+          const v = fit.map.slice(1).map((a, i) => (60 * (a.beat - fit.map[i].beat)) / (a.time - fit.map[i].time));
+          return ` (${Math.min(...v).toFixed(0)}–${Math.max(...v).toFixed(0)} BPM, ${fit.map.length} anchors)`;
+        })() : '';
+        toast(`🎯 ${res.beats.length} beats found · ${fit.map ? 'variable tempo, average ' + fit.bpm + ' BPM' + range : 'steady ' + fit.bpm + ' BPM'} · count 1 at ${fmtTime(fit.offset, 2)}` +
+          ` (${((performance.now() - t0) / 1000).toFixed(1)} s). Check it with ▶ + Click; shift with ⇠ ⇢ if count 1 is on the wrong beat.`, 'ok', 9000);
+      } catch (e) {
+        console.error(e);
+        toast('Detection failed: ' + e.message, 'error', 7000);
+      } finally { progress.remove(); }
+    }
+
+    return { anchors, store, setAnchor, anchorNearestNow, anchorCountNow, shiftBeats, nudge, toggleRecord, stopRecord, tap, detect, describe, isRecording: () => !!recording };
+  })();
+
+  function timingNow() {
+    const p = app.project;
+    return Object.assign({}, p.meta.timing, { bpm: p.meta.song.bpm, offset: p.meta.song.offset, tempoMap: p.meta.song.tempoMap });
+  }
+  /** song time of count 1 of the first line (from the tempo map when there is one) */
+  function count1Time() {
+    const s = app.project.meta.song;
+    if (s.tempoMap && s.tempoMap.length && app.model && app.model.timeline) return app.model.timeline.beatToTime(0);
+    return s.offset || 0;
+  }
+  function detectableSource() {
+    const s = app.project && app.project.meta.song.source;
+    return !!s && (s.kind === 'local' || s.kind === 'url');
+  }
+
+  // tap tempo (constant BPM)
   const taps = [];
-  function tap() {
+  function tapTempo() {
     const now = performance.now();
     if (taps.length && now - taps[taps.length - 1] > 2500) taps.length = 0;
     taps.push(now);
@@ -292,33 +569,58 @@
     const avg = intervals.reduce((a, b) => a + b, 0) / intervals.length;
     const bpm = Math.round((60000 / avg) * 10) / 10;
     btn.textContent = 'Tap ' + bpm;
-    app.project.meta.song.bpm = bpm;
+    const s = app.project.meta.song;
+    if (s.tempoMap && s.tempoMap.length) { toast('This song has a tempo map – use Tempo… → Tap along to record the beats', 'info'); return; }
+    s.bpm = bpm;
     app.project.touch('song');
   }
 
-  // metronome (WebAudio click on every beat while playing)
-  const metronome = (() => {
-    let ctx = null, lastKey = null;
-    return {
-      onTime(t) {
-        if (!$('#metronome').checked || !app.player || !app.player.isPlaying() || !app.model) return;
-        const hit = L.rowAtTime(app.model, t);
-        if (!hit) return;
-        const key = hit.row.index + ':' + hit.beat;
-        if (key === lastKey) return;
-        lastKey = key;
-        ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
-        const o = ctx.createOscillator(), g = ctx.createGain();
-        const accent = (hit.beat - 1) % hit.row.beatsPerBar === 0;
-        o.frequency.value = hit.beat === 1 ? 1500 : accent ? 1200 : 900;
-        g.gain.setValueAtTime(0.25, ctx.currentTime);
-        g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.05);
-        o.connect(g).connect(ctx.destination);
-        o.start(); o.stop(ctx.currentTime + 0.06);
-      },
-      stop() { lastKey = null; },
+  /** Tempo dialog: overview of the anchors, detection, tap along, shifting */
+  async function tempoDialog() {
+    const p = app.project;
+    if (!p) return;
+    const body = h('div.form.tempo-dlg');
+    const render = () => {
+      const s = p.meta.song, mapped = !!(s.tempoMap && s.tempoMap.length);
+      body.innerHTML = '';
+      body.append(
+        h('p', mapped
+          ? h('span', '〰 ', h('strong', 'Variable tempo'), ` – a tempo map with ${s.tempoMap.length} anchors (average ${s.bpm} BPM). Between anchors the counts are spread evenly.`)
+          : s.bpm ? h('span', h('strong', 'Steady tempo'), ` – ${s.bpm} BPM, count 1 at ${fmtTime(s.offset || 0, 2)}.`) : h('span', 'No tempo yet.')),
+        h('div.row',
+          h('button', { disabled: !detectableSource(), on: { click: async () => { await tempoTools.detect(); render(); } } }, '🎯 Detect from the audio'),
+          h('button', { on: { click: () => { closeDlg(); tempoTools.toggleRecord(); } } }, '⏺ Tap along…'),
+          h('button.ghost', { title: 'Counts one beat earlier against the music', on: { click: () => { tempoTools.shiftBeats(-1); render(); } } }, '⇠ 1 beat'),
+          h('button.ghost', { title: 'Counts one beat later against the music', on: { click: () => { tempoTools.shiftBeats(1); render(); } } }, '1 beat ⇢')),
+        h('p.muted.small', 'Refine while the song plays: press ', h('kbd', 'A'), ' when you hear a count to anchor the nearest count to that moment, or ', h('kbd', 'Ctrl'), '/', h('kbd', '⌘'),
+          '+click the count that is playing. The first anchor after count 1 corrects the BPM; more anchors follow tempo changes.' +
+          (detectableSource() ? '' : ' (Automatic detection needs the audio itself – a local file or a direct link; YouTube, Spotify and Vimeo do not give access to it.)')));
+      const list = tempoTools.anchors();
+      if (list.length) {
+        const tbl = h('table.anchors', h('tr', h('th', 'Count'), h('th', 'Time'), h('th', 'Tempo to next'), h('th', '')));
+        list.forEach((a, i) => {
+          const n = list[i + 1];
+          const tIn = h('input.time', { type: 'text', value: fmtTime(a.time, 2) });
+          tIn.addEventListener('change', () => {
+            const t = parseTime(tIn.value);
+            if (t == null) return;
+            const l = tempoTools.anchors(); l[i].time = t; tempoTools.store(l); render();
+          });
+          tbl.append(h('tr',
+            h('td', tempoTools.describe(a.beat)),
+            h('td', tIn),
+            h('td', n ? ((60 * (n.beat - a.beat)) / (n.time - a.time)).toFixed(1) + ' BPM' : s.bpm ? '…' : ''),
+            h('td', list.length > 1 ? h('button.icon.ghost.small', { title: 'Remove this anchor', on: { click: () => { const l = tempoTools.anchors(); l.splice(i, 1); tempoTools.store(l); render(); } } }, '✕') : null)));
+        });
+        body.append(h('div.anchor-wrap', tbl));
+      }
+      if (mapped) body.append(h('div.row', h('button.ghost.small', { on: { click: () => { const s2 = p.meta.song; delete s2.tempoMap; p.touch('song'); render(); } } }, 'Use a steady tempo (average) instead')));
     };
-  })();
+    let closeDlg = () => {};
+    render();
+    await CH.util.modal({ title: '♩ Tempo', body, wide: true, onOpen: (dlg, close) => { closeDlg = () => close(null); } });
+  }
+  app.tempoDialog = tempoDialog;
 
   // ---------------- auto snapshots ----------------
   setInterval(async () => {
@@ -377,14 +679,34 @@
     });
     $('#btn-play').addEventListener('click', () => app.player ? app.player.toggle() : toast('Load a song first', 'warn'));
     $('#btn-back').addEventListener('click', () => app.seek(app.time() - 5));
-    $('#song-rate').addEventListener('change', (e) => app.player && app.player.setRate(+e.target.value));
-    $('#song-bpm').addEventListener('change', (e) => { app.project.meta.song.bpm = parseFloat(e.target.value) || null; app.project.touch('song'); });
-    $('#song-offset').addEventListener('change', (e) => { app.project.meta.song.offset = parseTime(e.target.value) || 0; app.project.touch('song'); });
-    $('#btn-offset-now').addEventListener('click', () => { app.project.meta.song.offset = Math.round(app.time() * 100) / 100; app.project.touch('song'); });
-    const nudge = (d) => { app.project.meta.song.offset = Math.round(((app.project.meta.song.offset || 0) + d) * 100) / 100; app.project.touch('song'); };
-    $('#btn-offset-minus').addEventListener('click', () => nudge(-0.05));
-    $('#btn-offset-plus').addEventListener('click', () => nudge(0.05));
-    $('#btn-tap').addEventListener('click', tap);
+    $('#song-rate').addEventListener('change', (e) => {
+      clock.set(clock.now());
+      clock.rate = +e.target.value || 1;
+      if (app.player) app.player.setRate(clock.rate);
+    });
+    $('#song-bpm').addEventListener('change', async (e) => {
+      const s = app.project.meta.song, v = parseFloat(e.target.value) || null;
+      if (s.tempoMap && s.tempoMap.length) {
+        if (!(await CH.util.confirm('Replace the tempo map?', `This song has a tempo map (variable tempo). Use a steady ${v} BPM instead? (The map stays in the history.)`, 'Use steady tempo'))) { syncSongBar(); return; }
+        s.offset = s.tempoMap[0].time - s.tempoMap[0].beat * (60 / (v || 120));
+        delete s.tempoMap;
+      }
+      s.bpm = v;
+      app.project.touch('song');
+    });
+    $('#song-offset').addEventListener('change', (e) => {
+      const s = app.project.meta.song, t = parseTime(e.target.value) || 0;
+      tempoTools.nudge(t - count1Time());
+    });
+    $('#btn-offset-now').addEventListener('click', () => tempoTools.setAnchor(0, app.time()));
+    $('#btn-offset-minus').addEventListener('click', () => tempoTools.nudge(-0.02));
+    $('#btn-offset-plus').addEventListener('click', () => tempoTools.nudge(0.02));
+    $('#btn-shift-earlier').addEventListener('click', () => tempoTools.shiftBeats(-1));
+    $('#btn-shift-later').addEventListener('click', () => tempoTools.shiftBeats(1));
+    $('#btn-tap').addEventListener('click', () => tempoTools.tap());
+    $('#btn-detect').addEventListener('click', () => tempoTools.detect());
+    $('#btn-tempo').addEventListener('click', tempoDialog);
+    $('#btn-anchor').addEventListener('click', () => tempoTools.anchorNearestNow());
     $('#follow').checked = CH.settings.get('followPlayback');
     $('#follow').addEventListener('change', (e) => CH.settings.set('followPlayback', e.target.checked));
 
@@ -393,7 +715,8 @@
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveVersion(); return; }
       if (typing || document.querySelector('dialog[open]')) return;
       if (e.code === 'Space' && app.player) { e.preventDefault(); app.player.toggle(); }
-      if (e.key === 't' && app.project) tap();
+      if (e.key === 't' && app.project) tempoTools.tap();
+      if (e.key === 'a' && app.project && !e.ctrlKey && !e.metaKey) tempoTools.anchorNearestNow();
     });
 
     // splitter

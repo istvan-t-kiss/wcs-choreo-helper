@@ -9,9 +9,10 @@ from disk: open `index.html` in a browser, with no install, build step or web se
 - **Sections.** Intro, outro, bridge, chorus/refrain, break and so on. Each section can have its own
   meter, counts, lines, tempo and repeats.
 - **Song player.** Plays YouTube, Vimeo, Spotify, a direct audio/video link, or a **local file**.
-  With the BPM and the "count 1" time set, the current count lights up as the song plays and the
-  lyrics follow along. Click any count to jump there. There is also tap tempo, a metronome click
-  and a speed control.
+  With the tempo set, the current count lights up smoothly as the song plays, and the lyrics
+  follow along. Click any count to jump there. **Automatic beat detection** handles songs whose
+  tempo changes, and you can refine it by ear (anchors, tap along). There is also a metronome
+  click and a speed control.
 - **Ideas pane.** Ideas can be text notes, pictures (upload, paste or drop), or video clips
   (YouTube, Vimeo, direct link or local file) **cropped to a start and end time**, with optional
   looping. Ideas can be **nested** (drag ⠿ onto another idea, or use "Nested under"). Each idea has
@@ -38,11 +39,45 @@ from disk: open `index.html` in a browser, with no install, build step or web se
 3. Next time, use **📂 Open project folder…** or the **Recent project folders** list. If you pick a
    folder that contains several projects, the app lets you choose one. **🗜 Open .zip file…**
    unpacks a project bundle into a folder you choose.
-4. Load the song (a link or **📂 Local file…**). Set the **BPM**, either typed in or with *Tap tempo*
-   (key `t`). Then set **Count 1 at**: play the song and press *⏱ = now* on the first count of the
-   first line. Use the − / + buttons to fine‑tune.
+4. Load the song (a link or **📂 Local file…**) and set the tempo:
+   - **🎯 Detect** finds the beats automatically (local files and direct audio links), including
+     songs whose tempo changes.
+   - Or type the **BPM** or tap it (*Tap tempo*, key `t`). Then set **Count 1 at**: play the song
+     and press *⏱ = now* on the first count of the first line.
+   - Refine while listening: press **A** (⚓) when you hear a count. Use **⇠ ⇢** if count 1 is on
+     the wrong beat, and − / + to nudge all counts. See *Tempo and timing* below.
 
-Keyboard shortcuts: `Space` play/pause · `t` tap tempo · `Ctrl/Cmd+S` save a version.
+Keyboard shortcuts: `Space` play/pause · `t` tap tempo · `a` anchor the count you hear now ·
+`Ctrl/Cmd+S` save a version.
+
+### Tempo and timing
+
+- **Steady or variable tempo.** A steady song needs only **BPM** and **Count 1 at**. Songs that
+  speed up or slow down get a **tempo map**: anchors "count *n* is at time *t*" in `project.yaml`
+  (`song.tempoMap`, one `{beat, time}` per line). Between anchors the counts are spread evenly.
+  The top bar shows *〰 tempo map* and the tempo at the current position (♩).
+- **🎯 Detect** analyses the song's audio in the browser, so nothing is uploaded. It measures
+  where the sound gets louder, estimates the tempo (with the project's meter in mind, so
+  syncopated songs aren't read at the wrong tempo), follows tempo changes, and stores a steady BPM
+  or a compact tempo map. It needs the audio itself: a local audio or video file, or a direct
+  audio link. YouTube, Spotify and Vimeo don't give web pages access to their audio, so use tap
+  along or anchors there.
+- **Refine by ear**, all while the song plays:
+  - **A** or **⚓**: the nearest count is *now*. The first anchor after count 1 corrects the BPM;
+    more anchors follow tempo changes.
+  - **Ctrl/⌘+click a count** that is playing: that count is now.
+  - **⇠ / ⇢**: all counts one beat earlier or later, when count 1 landed on the wrong beat.
+  - **− / +**: all counts 0.02 s earlier or later.
+  - **♩ Tempo… → ⏺ Tap along**: tap `t` on every beat for a while; the taps become anchors for
+    that part of the song.
+  - **♩ Tempo…** also lists all anchors with their local tempo. You can edit their times or
+    remove them.
+- **Smooth timing.** The count highlight follows a playback clock that is updated on every screen
+  frame and follows the player closely. The **Click** metronome is scheduled ahead on the audio
+  clock, so it's sample‑accurate. Players report their position only a few times per second, so
+  following those reports directly made the highlight jump unevenly.
+- Section `bpm=` overrides in the lyrics apply to steady tempo. With a tempo map, the map
+  defines all timing.
 
 ### Where projects are stored
 
@@ -293,6 +328,7 @@ css/app.css
 js/util.js         helpers, dialogs, IndexedDB key-value store
 js/fs.js           File System Access adapter + browser storage, both with an fs API that git uses
 js/vcs.js          git: commit, history graph, restore, fork, switch, semantic merge
+js/tempo.js        tempo maps, beat detection from audio, tap and anchor fitting
 js/lyrics.js       lyrics parser, sections, verse/line/beat layout, timing
 js/project.js      project files, media, import/export; settings
 js/players.js      YouTube / Vimeo / Spotify / HTML5 / link players behind one interface

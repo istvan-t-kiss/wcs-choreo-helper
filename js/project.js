@@ -66,7 +66,7 @@ CH.Project = (() => {
     serialize() {
       const meta = Object.assign({}, this.meta, { updated: new Date().toISOString() });
       return {
-        'project.yaml': '# Choreography project – edit freely, the app re-reads this file on open\n' + yaml.dump(meta),
+        'project.yaml': '# Choreography project – edit freely, the app re-reads this file on open\n' + yaml.dump(meta, { flowLevel: 3 }), // tempo map: one anchor per line
         'lyrics.txt': this.lyrics.endsWith('\n') || !this.lyrics ? this.lyrics : this.lyrics + '\n',
         'ideas.yaml': yaml.dump({ ideas: this.ideas }),
       };

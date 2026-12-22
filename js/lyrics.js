@@ -359,6 +359,16 @@ CH.lyrics = (() => {
       const firstRow = s.verses.length && s.verses[0].rows.length ? s.verses[0].rows[0].index : Math.max(0, rows.length - 1);
       for (const l of s.overlay) l.row = firstRow;
     }
+    // timing of the counts: a tempo map (variable tempo) when given, otherwise the constant tempo
+    // (song BPM, section bpm= overrides) computed above
+    const timeline = buildTimeline(rows, timing.tempoMap, g.bpm);
+    if (timing.tempoMap && timing.tempoMap.length && timeline) {
+      for (const r of rows) {
+        r.start = timeline.beatToTime(r.startBeat);
+        r.end = timeline.beatToTime(r.startBeat + r.beats);
+        r.beatDur = (r.end - r.start) / r.beats;
+      }
+    }
     // word placement on the global beat axis (may land in other rows / sections)
     const rowWords = new Map(); // row index -> words displayed in that row
     const bands = new Map();    // row index -> held-word (melisma) segments
@@ -372,7 +382,7 @@ CH.lyrics = (() => {
           const r = rows[rowIndexAt(rows, w.g)];
           w.row = r.index;
           w.beat = w.g - r.startBeat + 1;
-          w.time = r.start != null ? r.start + (w.beat - 1) * r.beatDur : null;
+          w.time = timeline ? timeline.beatToTime(w.g) : null;
           w.moved = w.row !== line.row;
           push(rowWords, w.row, w);
           if (!w.dur) continue;
@@ -389,7 +399,7 @@ CH.lyrics = (() => {
       }
       for (const ws of rowWords.values()) ws.sort((a, b) => a.g - b.g);
     }
-    return { sections, lines, rows, rowWords, bands, timing: g, totalBeats: beatCursor, src };
+    return { sections, lines, rows, rowWords, bands, timing: g, totalBeats: beatCursor, src, timeline, tempoMapped: !!(timing.tempoMap && timing.tempoMap.length) };
   }
 
   /** text of a word range */
@@ -677,12 +687,34 @@ CH.lyrics = (() => {
     return src.join('\n').replace(/^\n+/, '');
   }
 
-  /** find the global beat position (fractional row index + beat) for a time */
+  /**
+   * beat <-> time for the whole song: from a tempo map (anchors {beat, time}) when present,
+   * otherwise from the rows' constant-tempo timing (song BPM / section bpm=). null without tempo.
+   */
+  function buildTimeline(rows, tempoMap, bpm) {
+    if (tempoMap && tempoMap.length && CH.tempo) return CH.tempo.mapTimeline(tempoMap, bpm);
+    if (!rows.length || rows[0].start == null) return null;
+    const last = rows[rows.length - 1];
+    const byBeat = (b) => rows[b >= last.startBeat + last.beats ? rows.length - 1 : rowIndexAt(rows, Math.max(0, b))];
+    const byTime = (t) => {
+      let lo = 0, hi = rows.length - 1;
+      while (lo < hi) { const m = (lo + hi + 1) >> 1; if (rows[m].start <= t) lo = m; else hi = m - 1; }
+      return rows[lo];
+    };
+    return {
+      beatToTime: (b) => { const r = byBeat(b); return r.start + (b - r.startBeat) * r.beatDur; },
+      timeToBeat: (t) => { const r = byTime(t); return r.startBeat + (t - r.start) / r.beatDur; },
+    };
+  }
+
+  /** the row and count (1-based) playing at song time `time`, or null */
   function rowAtTime(model, time) {
-    for (const r of model.rows) if (r.start != null && time >= r.start && time < r.end) {
-      return { row: r, beat: Math.floor((time - r.start) / r.beatDur) + 1 };
-    }
-    return null;
+    const tl = model.timeline;
+    if (!tl || time == null) return null;
+    const b = tl.timeToBeat(time);
+    if (!(b >= 0) || b >= model.totalBeats) return null;
+    const r = model.rows[rowIndexAt(model.rows, b)];
+    return { row: r, beat: Math.min(r.beats, Math.floor(b - r.startBeat + 1e-6) + 1), position: b };
   }
 
   return { parse, parseHeader, formatHeader, tokenize, tokenizeLine, addItem, editItem, rangeText, cmp, setWordTiming, specAt, wordsIn, globalBeat, retime, rowIndexAt, clearBeats, setHeader, insertSection, rowAtTime, kindOf, parseMeter };

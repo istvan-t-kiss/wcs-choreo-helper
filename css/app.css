@@ -297,3 +297,14 @@ pre.file-view { white-space: pre-wrap; font-size: 12.5px; background: var(--pane
 .lrow:hover .lgutter .add-btn, .lgutter .add-btn:focus { opacity: 1; }
 #sel-pop .pop-head { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
 #sel-pop .pop-close { margin: -2px -4px -2px 0; }
+
+/* tempo */
+#bpm-now { color: var(--accent); min-width: 4.5em; }
+#bpm-now:empty { display: none; }
+#tempo-mode[hidden] { display: none; }
+body.tap-recording #btn-tap { background: var(--danger); color: #fff; border-color: var(--danger); }
+.tempo-dlg table.anchors { border-collapse: collapse; width: 100%; font-size: 13px; }
+.tempo-dlg table.anchors th { text-align: left; color: var(--muted); font-weight: normal; font-size: 12px; padding: 2px 6px; }
+.tempo-dlg table.anchors td { border-top: 1px solid var(--border); padding: 3px 6px; }
+.tempo-dlg .anchor-wrap { max-height: 45vh; overflow: auto; }
+kbd { font: 12px ui-monospace, monospace; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; background: var(--panel2); }
