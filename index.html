@@ -56,11 +56,16 @@
       <button id="btn-anchor" class="small" title="While playing: the count you hear now is the nearest count (key A) – refines the tempo, follows tempo changes">⚓ A</button>
       <span class="sep"></span>
       <label class="small"><input id="follow" type="checkbox"> Follow</label>
-      <label class="small" title="Audible click on every beat"><input id="metronome" type="checkbox"> Click</label>
+      <label class="small" title="Metronome along with the song – sounds and pattern: ♩ Metronome tab"><input id="metronome" type="checkbox"> Click</label>
     </div>
   </section>
 
-  <main id="panes">
+  <nav id="main-tabs" role="tablist">
+    <button role="tab" data-tab="panes" class="active" title="Lyrics, counts and ideas">💃 Choreography</button>
+    <button role="tab" data-tab="metronome-tab" title="Time signature, subdivisions and sounds of the metronome">♩ Metronome</button>
+  </nav>
+
+  <main id="panes" class="main-view">
     <section id="lyrics-pane" class="pane">
       <div class="pane-head">
         <h2>Lyrics &amp; counts</h2>
@@ -122,6 +127,8 @@
     </section>
   </main>
 
+  <section id="metronome-tab" class="main-view tab-view" hidden></section>
+
   <div id="mobile-tabs">
     <button data-pane="lyrics-pane" class="active">Lyrics</button>
     <button data-pane="ideas-pane">Ideas</button>
@@ -143,6 +150,7 @@
   <script src="js/lyrics.js"></script>
   <script src="js/project.js"></script>
   <script src="js/players.js"></script>
+  <script src="js/metronome.js"></script>
   <script src="js/cloud.js"></script>
   <script src="js/lyricsView.js"></script>
   <script src="js/ideasView.js"></script>

@@ -319,3 +319,28 @@ kbd { font: 12px ui-monospace, monospace; border: 1px solid var(--border); borde
 .tempo-dlg table.lines input.num { width: 6.5em; text-align: right; }
 .tempo-dlg .nowrap { white-space: nowrap; }
 .tempo-dlg details summary { cursor: pointer; color: var(--muted); font-size: 13px; margin: 6px 0; }
+
+/* main tabs */
+#main-tabs { display: flex; gap: 2px; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
+#main-tabs button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: transparent; padding: 6px 14px; color: var(--muted); }
+#main-tabs button.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+#main-tabs button:hover { color: var(--text); }
+.main-view[hidden] { display: none !important; }
+.tab-view { flex: 1; overflow: auto; min-height: 0; padding: 14px 18px; }
+body.no-project #main-tabs, body.no-project .tab-view { visibility: hidden; }
+body:not([data-tab="panes"]):not([data-tab]) #mobile-tabs, body[data-tab]:not([data-tab="panes"]) #mobile-tabs { display: none; }
+
+/* metronome tab */
+.metro-head h2 { margin: 0 0 4px; font-size: 18px; }
+.metro-controls { margin: 10px 0 14px; gap: 12px; }
+.metro-controls label { display: inline-flex; align-items: center; gap: 6px; }
+.metro-grid { display: grid; gap: 10px; }
+.metro-beat { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 8px; display: flex; flex-direction: column; gap: 6px; transition: box-shadow .08s; }
+.metro-beat.first { border-color: var(--accent); }
+.metro-beat.covered { opacity: .5; background: var(--panel2); }
+.metro-beat.lit { box-shadow: 0 0 0 3px var(--now); }
+.metro-beat-head { display: flex; flex-direction: column; gap: 4px; }
+.metro-slot { display: grid; grid-template-columns: 2.4em 1fr; align-items: center; gap: 4px; padding: 2px 4px; border-radius: 6px; }
+.metro-slot.main select { font-weight: 600; }
+.metro-slot.lit { background: var(--now); color: #000; }
+.metro-slot select { width: 100%; }

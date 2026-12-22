@@ -92,6 +92,32 @@ Keyboard shortcuts: `Space` play/pause · `t` tap tempo · `a` anchor the count 
 - Section `bpm=` overrides in the lyrics apply to steady tempo. With a tempo map, the map
   defines all timing.
 
+### Metronome (♩ Metronome tab)
+
+The metronome has its own tab, so the choreography view stays uncluttered. Tabs below the player
+bar switch between **💃 Choreography** (lyrics and ideas) and **♩ Metronome**.
+
+- **Time signature:** 2/4, 3/4, **4/4** (the default), 5/4, 6/8, 7/8, 9/8, 12/8, 2/2, 3/8, or
+  any other you type in.
+- **Subdivisions per beat:** each beat has its own note value for its clicks:
+  - ♩ quarter: one click per beat in 4/4;
+  - ♪ eighth: two clicks;
+  - ♬ sixteenth: four clicks;
+  - ½ half: one click that also holds the next beat, which is shown greyed out.
+  In x/8 time signatures the values are relative to the eighth‑note beat.
+- **A sound for every click:** accent beep, beep, low beep, kick drum, snare, hi‑hat, open
+  hi‑hat, rim click, clap, cowbell, or silence. All sounds are synthesized, so they work offline.
+  Changing a sound plays it once.
+- **Presets:** classic beeps, beeps with eighth hi‑hats, a drum pattern (kick on 1 and 3, snare on
+  2 and 4, eighth hats), West Coast Swing (snare on 2 and 4, rim on 1 and 3), and sixteenth hats.
+- **With the song:** switch on **Click** in the player bar, or *Click along with the song* in the
+  tab. The pattern then follows the song's tempo or tempo map, and beat 1 of the bar is count 1
+  of every lyrics line.
+- **On its own:** **▶ Start** plays at the tab's own tempo (**= song** copies the song's BPM).
+  The playing beat and click light up.
+- Settings are stored with the project in `project.yaml` under `metronome:`, with one
+  `{sub, sounds}` entry per beat.
+
 ### Where projects are stored
 
 - Every project is **its own folder on the computer that runs the browser**. You choose it with
@@ -342,6 +368,7 @@ js/util.js         helpers, dialogs, IndexedDB key-value store
 js/fs.js           File System Access adapter + browser storage, both with an fs API that git uses
 js/vcs.js          git: commit, history graph, restore, fork, switch, semantic merge
 js/tempo.js        tempo maps, beat detection from audio, tap and anchor fitting
+js/metronome.js    metronome: time signature, per-beat subdivisions, synthesized sounds, scheduler
 js/lyrics.js       lyrics parser, sections, verse/line/beat layout, timing
 js/project.js      project files, media, import/export; settings
 js/players.js      YouTube / Vimeo / Spotify / HTML5 / link players behind one interface

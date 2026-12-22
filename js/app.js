@@ -122,6 +122,7 @@
     renderAll();
     if (JSON.stringify(p.meta.song.source) !== prevSource) loadSong();
     updateBranch();
+    CH.metronome.projectChanged();
   };
 
   function attach(p) {
@@ -149,6 +150,7 @@
     loadSong();
     updateBranch();
     setStatus('saved');
+    CH.metronome.projectChanged();
   }
 
   function reparse() {
@@ -316,38 +318,9 @@
   }
 
   // ---------------- metronome ----------------
-  // Clicks are scheduled ahead on the audio hardware clock (Web Audio), mapped from the song's
-  // beat timeline through the playback clock – sample-accurate, no timer jitter.
-  const metronome = (() => {
-    let ac = null, next = null;
-    function click(when, level) {
-      const o = ac.createOscillator(), g = ac.createGain();
-      o.frequency.value = level === 2 ? 1500 : level === 1 ? 1200 : 900;
-      g.gain.setValueAtTime(0.0001, when);
-      g.gain.exponentialRampToValueAtTime(0.28, when + 0.002);
-      g.gain.exponentialRampToValueAtTime(0.0001, when + 0.05);
-      o.connect(g).connect(ac.destination);
-      o.start(when); o.stop(when + 0.06);
-    }
-    function tick() {
-      const m = app.model;
-      if (!$('#metronome').checked || !app.player || !clock.playing || !m || !m.timeline) { next = null; return; }
-      if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)();
-      if (ac.state === 'suspended') ac.resume();
-      const tl = m.timeline, now = clock.now(), ahead = 0.15 * clock.rate;
-      const cur = tl.timeToBeat(now);
-      if (next == null || next < cur - 1 || next > cur + 2) next = Math.max(0, Math.ceil(cur - 0.001));
-      for (; next < m.totalBeats; next++) {
-        const bt = tl.beatToTime(next);
-        if (bt > now + ahead) break;
-        if (bt < now - 0.02) continue; // already past
-        const r = m.rows[L.rowIndexAt(m.rows, next)], i = next - r.startBeat;
-        click(ac.currentTime + Math.max(0, (bt - now) / clock.rate), i === 0 ? 2 : i % r.beatsPerBar === 0 ? 1 : 0);
-      }
-    }
-    setInterval(tick, 25);
-    return { reset() { next = null; } };
-  })();
+  // see js/metronome.js (♩ Metronome tab); it schedules its clicks ahead on the audio clock,
+  // following the song timeline through the playback clock when "Click" is on
+  const metronome = CH.metronome;
 
   function syncSongBar() {
     const p = app.project; if (!p) return;
@@ -860,7 +833,19 @@
     }));
     $('#lyrics-pane').classList.add('mobile-active');
     app.showIdeasPane = () => { if (matchMedia('(max-width: 800px)').matches) $('#mobile-tabs [data-pane="ideas-pane"]').click(); };
+
+    // main tabs (choreography / metronome / …): only one main view is shown at a time
+    $$('#main-tabs [data-tab]').forEach((b) => b.addEventListener('click', () => app.showTab(b.dataset.tab)));
   }
+
+  app.showTab = (id) => {
+    $$('#main-tabs [data-tab]').forEach((x) => { x.classList.toggle('active', x.dataset.tab === id); x.setAttribute('aria-selected', x.dataset.tab === id); });
+    $$('.main-view').forEach((v) => { v.hidden = v.id !== id; });
+    document.body.dataset.tab = id;
+    if (id === 'metronome-tab') CH.metronome.render();
+    if (id === 'panes') app.lyricsView.render();
+    if (app.onTabShown) app.onTabShown(id);
+  };
 
   // ---------------- boot ----------------
   async function boot() {
@@ -870,7 +855,9 @@
     CH.ideasView.init(app);
     CH.historyView.init(app);
     CH.browser.init(app);
+    CH.metronome.init(app);
     wire();
+    app.showTab('panes');
     document.body.classList.add('no-project');
 
     // re-open the last project – a folder only if the browser still grants access without asking
