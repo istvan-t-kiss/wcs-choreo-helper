@@ -56,6 +56,16 @@ CH.lyricsView = (() => {
       new ResizeObserver(() => { if (content.clientWidth !== lastW) { lastW = content.clientWidth; relayout(); } }).observe(content);
     }
     content.addEventListener('click', onClick);
+    // double-click: on an addition / annotation -> edit it; on free space of a line -> add there
+    content.addEventListener('dblclick', (e) => {
+      const w = e.target.closest('.w.added, .w.note');
+      if (w && !w.classList.contains('ghost')) { window.getSelection().removeAllRanges(); itemDialog({ line: +w.dataset.l, word: +w.dataset.w }); return; }
+      if (e.target.closest('.w') || e.target.closest('.count')) return; // words: normal word selection; counts: play
+      const t = dropTarget(e);
+      if (!t) return;
+      window.getSelection().removeAllRanges();
+      itemDialog({ row: t.row.index, beat: t.beat });
+    });
     // words are draggable only while Alt is held, so a normal mouse drag selects text
     content.addEventListener('mousedown', (e) => {
       const w = e.target.closest && e.target.closest('.w:not(.ghost)');
@@ -190,12 +200,15 @@ CH.lyricsView = (() => {
   };
 
   function wordSpan(w, idx, ghost) {
-    if (ghost) return h('span.w.ghost' + (w.dur ? '.melisma' : ''), w.text);
+    const kindCls = w.kind === 'add' ? '.added' : w.kind === 'note' ? '.note' : '';
+    if (ghost) return h('span.w.ghost' + kindCls + (w.dur ? '.melisma' : ''), w.text);
     const ids = idx.words.get(w.line + ':' + w.idx);
-    const cls = '.w' + (w.explicit ? '.pinned' : '') + (w.dur ? '.melisma' : '') + (w.moved ? '.moved' : '') + (w.locked ? '.locked' : '') +
+    const cls = '.w' + kindCls + (w.explicit ? '.pinned' : '') + (w.dur ? '.melisma' : '') + (w.moved ? '.moved' : '') + (w.locked ? '.locked' : '') +
       (w.adjusted ? '.adjusted' : '') + (w.conflict ? '.conflict' : '') +
       (ids ? '.linked' : '') + (ids && ids.length > 1 ? '.multi' : '');
-    const timing = (w.conflict ? '⚠ collides with another locked word – unlock one of them\n' : '') +
+    const timing = (w.kind === 'add' ? '＋ added lyrics (not in the original) – double-click to edit or remove\n'
+      : w.kind === 'note' ? '✎ annotation (not sung) – double-click to edit or remove\n' : '') +
+      (w.conflict ? '⚠ collides with another locked word – unlock one of them\n' : '') +
       (w.adjusted ? `↷ ${w.squeezed ? 'squeezed' : 'moved'} so it does not overlap (its marker says count ${beatLabel(w.rawG - app.model.rows[L.rowIndexAt(app.model.rows, w.rawG)].startBeat + 1)}) – any timing edit writes the fixed position\n` : '') +
       (w.locked ? '🔒 locked on ' : '') + `count ${beatLabel(w.beat)}` + (w.dur ? `, held ${+w.dur.toFixed(2)} counts (melisma)` : '') +
       (w.moved ? `, placed outside its own line (lyrics line ${w.line + 1})` : '') + (w.time != null ? ` @ ${fmtTime(w.time, 2)}` : '');
@@ -265,6 +278,7 @@ CH.lyricsView = (() => {
       h('div.lgutter',
         r.start != null ? h('button.time-btn.small', { dataset: { seek: r.start }, title: 'Play from this line' }, fmtTime(r.start)) : h('span.muted.small', '#' + (r.index + 1)),
         shift ? h('span.shift-badge', { title: `This lyrics line is shifted by ${shift > 0 ? '+' : ''}${+shift.toFixed(2)} counts (ripple) – locked words are not affected` }, (shift > 0 ? '⇉+' : '⇇') + +shift.toFixed(2)) : null,
+        h('button.icon.ghost.small.add-btn', { title: 'Add lyrics or an annotation to this line (or double-click anywhere on the line at the right count)', dataset: { addrow: r.index } }, '＋'),
         hasPins && r.rep === 0 ? h('button.icon.ghost.small', { title: 'Reset word timing of this lyrics line (locked words are kept)', dataset: { reset: r.line.n } }, '↺') : null),
       h('div.lbody', { style: { width: (B / maxBeats) * 100 + '%' }, dataset: { beats: B } }, wl, bl, grid));
   }
@@ -297,6 +311,8 @@ CH.lyricsView = (() => {
   function onClick(e) {
     const seekBtn = e.target.closest('[data-seek]');
     if (seekBtn) { app.seek(+seekBtn.dataset.seek, true); return; }
+    const addBtn = e.target.closest('[data-addrow]');
+    if (addBtn) { itemDialog({ row: +addBtn.dataset.addrow, beat: 1 }); return; }
     const reset = e.target.closest('[data-reset]');
     if (reset) { app.project.lyrics = L.clearBeats(app.project.lyrics, +reset.dataset.reset); app.project.touch('lyrics'); return; }
     const count = e.target.closest('.count');
@@ -456,6 +472,60 @@ CH.lyricsView = (() => {
       if (end - start < 0.25) return toast('Click a count after the start of the selection', 'warn');
       applyRetime(sel, mode, mode === 'squeeze' ? null : start, end - start);
     }
+  }
+
+  /**
+   * Add (target {row, beat}) or edit / remove (target {line, word}) text that is not in the
+   * original lyrics: added lyrics <+…> or an annotation <#…>.
+   */
+  async function itemDialog(target) {
+    const m = app.model;
+    const editing = target.line != null;
+    const w = editing ? m.lines[target.line] && m.lines[target.line].words[target.word] : null;
+    if (editing && !(w && w.kind)) return;
+    const textIn = h('input', { type: 'text', value: w ? w.text : '', placeholder: 'e.g. “oh-oh-oh”, “hey!”, “(drum break)”, “turn on 5”' });
+    const kindAdd = h('input', { type: 'radio', name: 'item-kind', value: 'add', checked: !w || w.kind === 'add' });
+    const kindNote = h('input', { type: 'radio', name: 'item-kind', value: 'note', checked: !!w && w.kind === 'note' });
+    const holdIn = h('input', { type: 'number', min: 0, step: 0.25, value: w && w.durSpec ? w.durSpec : '', placeholder: '–', class: 'num' });
+    let rowSel = null, beatIn = null;
+    if (!editing) {
+      rowSel = h('select', m.rows.filter((r) => !r.hidden).map((r) => h('option', { value: r.index, selected: r.index === target.row }, rowLabel(r))));
+      beatIn = h('input', { type: 'number', min: 1, step: 0.5, value: target.beat, class: 'num' });
+      rowSel.addEventListener('change', () => { beatIn.max = m.rows[+rowSel.value].beats + 0.75; });
+      beatIn.max = m.rows[target.row].beats + 0.75;
+    }
+    const res = await modal({
+      title: editing ? (w.kind === 'note' ? 'Edit annotation' : 'Edit added lyrics') : 'Add lyrics or annotation',
+      body: h('div.form',
+        h('label.field', h('span', 'Text'), textIn),
+        h('div.row',
+          h('label', kindAdd, ' ＋ Added lyrics', h('span.muted.small', ' – sung, not in the original lyrics')),
+          h('label', kindNote, ' ✎ Annotation', h('span.muted.small', ' – a note, not sung; may share a count with a word'))),
+        editing ? null : h('label.field', h('span', 'Line'), rowSel),
+        h('div.row',
+          editing ? null : h('label.small', 'On count ', beatIn, h('span.muted', ' (.5 = “&”)')),
+          h('label.small', ' Held for ', holdIn, ' counts (optional)')),
+        h('p.muted.small', editing
+          ? 'To move it, select it and use “Move to count”, or Alt+drag it.'
+          : 'Saved in lyrics.txt as <+text> (added lyrics) or <#text> (annotation), so it is always distinguishable from the original lyrics.')),
+      buttons: [
+        editing ? { label: 'Remove', danger: true, value: 'remove' } : null,
+        { label: 'Cancel', value: null },
+        { label: editing ? 'Save' : 'Add', primary: true, value: 'ok', validate: () => (textIn.value.trim() ? true : (toast('Enter some text', 'warn'), false)) },
+      ].filter(Boolean),
+      onOpen: () => textIn.focus(),
+    });
+    if (!res) return;
+    const kind = kindNote.checked ? 'note' : 'add';
+    const dur = parseFloat(holdIn.value) || 0;
+    const before = app.project.lyrics;
+    let out;
+    if (editing) out = L.editItem(before, timingOf(), target.line, target.word, res === 'remove' ? null : { text: textIn.value, kind, dur });
+    else out = L.addItem(before, timingOf(), +rowSel.value, Math.max(1, parseFloat(beatIn.value) || 1), { text: textIn.value, kind, dur });
+    if (out.info && out.info.adjusted) toast(`${out.info.adjusted} word(s) moved so that no words overlap`, 'info');
+    if (out.text === before) return;
+    app.project.lyrics = out.text;
+    app.project.touch('lyrics');
   }
 
   function rowLabel(r) {

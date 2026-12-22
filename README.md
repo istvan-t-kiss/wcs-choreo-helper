@@ -146,6 +146,41 @@ their exact, possibly fractional, position on the ruler. Changing word timing ne
 narrows a count. When words are too close for their text to fit side by side, they're stacked
 on an extra text line.
 
+### Adding lyrics and annotations
+
+You can add text that isn't in the original lyrics to any count of any line. This includes empty
+lines of an instrumental intro, a bridge or a chorus, and spots between existing words.
+
+- **＋ Added lyrics** are sung text the original lyrics don't have, such as backing vocals,
+  ad‑libs or a chant over an instrumental part. They are timed like words (holds, ripple, locks
+  and the no‑overlap rule apply) and are shown in green with a small "+".
+- **✎ Annotations** are notes that aren't sung: cues, accents, moves ("hit", "turn on 5"). They
+  are shown as grey labels, may sit on the same count as a word, and never push words aside.
+
+To add one, **double‑click on the line at the count you want**: the left or right half of a count
+picks the count or its "&". You can also use the **＋** button next to a line, which appears when
+you hover over it. Double‑click an addition to change its text, type or hold, or to remove it.
+Move it like a word: select it and use *Move to count*, or Alt+drag it.
+
+Additions never move the existing words. Only an addition placed exactly on an occupied count
+moves aside to the next free spot. In a section without original lyrics, such as an
+instrumental intro, additions use the section's existing lines and never change its length.
+
+In `lyrics.txt` they're stored so they can always be told apart from the original lyrics, inside
+the line where they belong in time:
+
+```text
+[Intro | lines=2]
+{5}<#walk in from opposite sides> {+1:7}<+hey!>     ← a line of additions over the instrumental intro
+
+[Chorus]
+Send me {4}<+oh> your midnight signals {8}<#hit>
+```
+
+`<+text>` is added lyrics and `<#text>` is an annotation. Both can contain spaces and take the
+usual timing markers. Quotes of idea links ignore additions, so adding "oh" inside a linked phrase
+doesn't break the link.
+
 ### Section options
 
 | option   | meaning                                                   |

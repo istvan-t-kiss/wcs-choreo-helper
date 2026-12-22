@@ -2,7 +2,7 @@
 :root, [data-theme="light"] {
   --bg: #f7f6fb; --panel: #ffffff; --panel2: #f1eff8; --text: #1d1b26; --muted: #6d6880; --border: #e1dded;
   --accent: #6d4aff; --accent-soft: #ece7ff; --accent-text: #fff; --link: #3a5bd9; --link-bg: #e5ecff;
-  --mel: #c0398a; --mel-bg: #fbe3f1; --grid: #eeebf5; --ok: #138a5b; --warn: #b26a00; --danger: #c22f4f; --now: #ffcf33; --bar: #c9c2df; --count: #f6f4fc;
+  --mel: #c0398a; --mel-bg: #fbe3f1; --grid: #eeebf5; --add: #0b7f6f; --add-bg: #e3f6f2; --note: #5a5470; --note-bg: #f2f0f7; --note-border: #d9d4e6; --ok: #138a5b; --warn: #b26a00; --danger: #c22f4f; --now: #ffcf33; --bar: #c9c2df; --count: #f6f4fc;
   --k-intro: #18a999; --k-outro: #18a999; --k-chorus: #e0457b; --k-prechorus: #f08a24; --k-bridge: #f08a24; --k-break: #8a8a9a; --k-verse: #6d4aff; --k-section: #3b82f6;
   --shadow: 0 1px 2px rgba(30, 20, 60, .06), 0 4px 16px rgba(30, 20, 60, .06);
   color-scheme: light;
@@ -10,7 +10,7 @@
 [data-theme="dark"] {
   --bg: #15131c; --panel: #1e1b28; --panel2: #262233; --text: #ece9f5; --muted: #9c97ad; --border: #34304a;
   --accent: #8f74ff; --accent-soft: #2e2650; --accent-text: #fff; --link: #8fb0ff; --link-bg: #24315a;
-  --mel: #ff7cc8; --mel-bg: #4a2240; --grid: #2a2638; --ok: #3fcf95; --warn: #ffb44d; --danger: #ff6b8a; --now: #c99a00; --bar: #4a4466; --count: #24212f;
+  --mel: #ff7cc8; --mel-bg: #4a2240; --grid: #2a2638; --add: #4fd8c0; --add-bg: #173a35; --note: #c9c3dc; --note-bg: #2c2840; --note-border: #48425f; --ok: #3fcf95; --warn: #ffb44d; --danger: #ff6b8a; --now: #c99a00; --bar: #4a4466; --count: #24212f;
   --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 4px 16px rgba(0, 0, 0, .3);
   color-scheme: dark;
 }
@@ -115,7 +115,9 @@ body.no-project #topbar > :not(#btn-projects):not(#btn-settings):not(.spacer), b
 .verse-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin: 2px 0 2px; }
 .lrow { display: grid; grid-template-columns: 58px 1fr; gap: 6px; align-items: end; padding: 3px 4.5em 3px 0; border-radius: 6px; } /* right padding: room for words that start on the last counts */
 .lrow.now { background: color-mix(in srgb, var(--now) 12%, transparent); }
-.lgutter { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding-bottom: 3px; }
+.lgutter { display: flex; flex-wrap: wrap; align-items: center; align-content: flex-end; gap: 0 2px; padding-bottom: 3px; }
+.lgutter > .time-btn, .lgutter > span:first-child { flex-basis: 100%; max-width: max-content; }
+.lgutter .icon.small { padding: 0 3px; line-height: 1.2; }
 .lbody { min-width: 0; }
 .lgrid { display: grid; gap: 0; }
 .lgrid .count { margin: 0 1px; min-width: 0; overflow: hidden; }
@@ -285,3 +287,11 @@ pre.file-view { white-space: pre-wrap; font-size: 12.5px; background: var(--pane
 /* overlap resolution */
 .w.adjusted { text-decoration: underline dotted var(--warn); text-underline-offset: 3px; }
 .w.conflict { outline: 2px solid var(--danger); outline-offset: 1px; color: var(--danger); }
+
+/* text added to the lyrics (<+…>) and annotations (<#…>) */
+.w.added { color: var(--add); border-bottom: 2px dotted var(--add); background: var(--add-bg); border-radius: 4px; }
+.w.added::before { content: "+"; font-size: .7em; font-weight: 700; vertical-align: super; margin-right: 1px; }
+.w.note { color: var(--note); background: var(--note-bg); border: 1px solid var(--note-border); border-radius: 999px; font-size: 12px; font-style: italic; padding: 0 7px !important; }
+.w.note::before { content: "✎ "; font-style: normal; }
+.lgutter .add-btn { opacity: 0; transition: opacity .12s; }
+.lrow:hover .lgutter .add-btn, .lgutter .add-btn:focus { opacity: 1; }

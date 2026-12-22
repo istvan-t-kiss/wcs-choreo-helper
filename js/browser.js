@@ -254,9 +254,9 @@ CH.browser = (() => {
         song: { title: 'Midnight Signals (example)', artist: 'Placeholder', bpm: 96, offset: 2.0 },
       }, async (p) => {
         p.meta.notes = 'This is an example project with made-up lyrics. Load any song (link or local file), set the BPM and the time of the first count, then replace the lyrics.';
-        const a = p.newIdea({ title: 'Opening pose – back to back', kind: 'text', status: 'keep', text: 'Start apart, walk in on 5-6-7-8, hit the pose on the first accent.', links: [{ type: 'lyrics', from: { line: 0, word: 0 }, to: { line: 0, word: 3 }, quote: 'City lights are humming' }] });
+        const a = p.newIdea({ title: 'Opening pose – back to back', kind: 'text', status: 'keep', text: 'Start apart, walk in on 5-6-7-8, hit the pose on the first accent.', links: [{ type: 'lyrics', from: { line: 1, word: 0 }, to: { line: 1, word: 3 }, quote: 'City lights are humming' }] });
         p.newIdea({ title: 'Arm styling on “humming”', parent: a.id, kind: 'text', status: 'trying', text: 'Slow wave through the arm, follow the vocal glide.', tags: ['styling'] });
-        p.newIdea({ title: 'Chorus: sugar push with hold', kind: 'text', status: 'idea', text: 'Hold on 3 to hit the “stop” in the music, then double-time 5&6.', tags: ['musicality'], links: [{ type: 'lyrics', from: { line: 4, word: 0 }, to: { line: 5, word: 4 }, quote: 'Send me your midnight signals Every pulse a little louder' }] });
+        p.newIdea({ title: 'Chorus: sugar push with hold', kind: 'text', status: 'idea', text: 'Hold on 3 to hit the “stop” in the music, then double-time 5&6.', tags: ['musicality'], links: [{ type: 'lyrics', from: { line: 5, word: 0 }, to: { line: 6, word: 4 }, quote: 'Send me your midnight signals Every pulse a little louder' }] });
         p.newIdea({ title: 'Bridge in 3/4 – waltz feel', kind: 'text', status: 'idea', text: 'Change to rolling turns that breathe with the 3/4 bridge.', links: [{ type: 'time', start: 70, end: 85 }] });
         await p.commit('Example content');
       });
@@ -337,6 +337,7 @@ CH.browser = (() => {
   }
 
   const EXAMPLE_LYRICS = `[Intro | lines=2]
+{5}<#walk in from opposite sides> {+1:7}<+hey!>
 
 [Verse 1]
 {1}City lights are {5}humming

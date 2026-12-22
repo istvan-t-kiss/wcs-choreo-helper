@@ -162,8 +162,25 @@
   function relocateLinks() {
     const m = app.model, p = app.project;
     const norm = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim();
-    const flat = [];
-    for (const l of m.lines) for (const w of l.words) flat.push({ line: l.n, word: w.idx, t: norm(w.text) });
+    // word-level lists: the original lyrics (quotes leave additions out) and everything (for links
+    // that cover only additions); a multi-word addition "<+oh oh>" contributes one entry per word
+    const flatOrig = [], flatAll = [];
+    for (const l of m.lines) for (const w of l.words) {
+      for (const t of norm(w.text).split(' ').filter(Boolean)) {
+        const e = { line: l.n, word: w.idx, t };
+        flatAll.push(e);
+        if (!w.kind) flatOrig.push(e);
+      }
+    }
+    const search = (flat, q, near) => {
+      let best = -1, bestDist = Infinity;
+      for (let i = 0; i + q.length <= flat.length; i++) {
+        let ok = true;
+        for (let k = 0; k < q.length; k++) if (flat[i + k].t !== q[k]) { ok = false; break; }
+        if (ok) { const d = Math.abs(flat[i].line - near); if (d < bestDist) { best = i; bestDist = d; } }
+      }
+      return best;
+    };
     let changed = false;
     for (const idea of p.ideas) for (const ln of idea.links || []) {
       if (ln.type !== 'lyrics' || !ln.from) continue;
@@ -171,12 +188,8 @@
       const want = norm(ln.quote);
       if (cur && cur === want) { if (ln.stale) { delete ln.stale; changed = true; } continue; }
       const q = want.split(' ').filter(Boolean);
-      let best = -1, bestDist = Infinity;
-      for (let i = 0; i + q.length <= flat.length; i++) {
-        let ok = true;
-        for (let k = 0; k < q.length; k++) if (flat[i + k].t !== q[k]) { ok = false; break; }
-        if (ok) { const d = Math.abs(flat[i].line - ln.from.line); if (d < bestDist) { best = i; bestDist = d; } }
-      }
+      let flat = flatOrig, best = search(flatOrig, q, ln.from.line);
+      if (best < 0) { flat = flatAll; best = search(flatAll, q, ln.from.line); }
       if (best >= 0 && q.length) {
         ln.from = { line: flat[best].line, word: flat[best].word };
         ln.to = { line: flat[best + q.length - 1].line, word: flat[best + q.length - 1].word };

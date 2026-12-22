@@ -89,26 +89,46 @@ CH.lyrics = (() => {
   const formatShift = (s) => (Math.abs(s) > 0.004 ? `{@${s > 0 ? '+' : ''}${num(s)}} ` : '');
 
   /** {shift, words} of one lyrics line */
+  /* Additions that are not part of the original lyrics (may contain spaces, may carry a marker):
+   *   <+oh oh>          added lyrics – sung text missing from the original (backing vocals,
+   *                     ad-libs, a chant in an instrumental part); timed like any other word
+   *   <#turn left>      annotation – not sung (cue, accent, move); may share a beat with a word
+   *                     and never pushes words aside
+   *   {5}<+hey>  {+1:3~2}<#guitar riff>   with timing markers */
+  const TOKEN = /(\{[^}\s]*\})?<([+#])([^>]*)>|\S+/g;
+  const KIND_OF = { '+': 'add', '#': 'note' };
+  const cleanAddText = (s) => String(s || '').replace(/[<>\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+
   function tokenizeLine(raw) {
-    const toks = raw.trim() ? raw.trim().split(/\s+/) : [];
     const words = [];
     let pending = null, shift = 0;
-    for (const t of toks) {
+    const push = (text, spec, kind) => {
+      spec = spec || pending || { rowOff: 0, pin: null, dur: null, lock: false };
+      words.push({
+        text, kind: kind || null, added: kind === 'add', note: kind === 'note',
+        pin: spec.pin, rowOff: spec.pin != null ? spec.rowOff : 0, durSpec: spec.dur,
+        locked: !!spec.lock, explicit: spec.pin != null || spec.dur != null,
+      });
+      pending = null;
+    };
+    for (const m of String(raw).matchAll(TOKEN)) {
+      if (m[2]) { // <+…> / <#…> group
+        const mk = m[1] ? parseMark(m[1]) : null;
+        push(cleanAddText(m[3]) || '…', mk, KIND_OF[m[2]]);
+        continue;
+      }
+      const t = m[0];
       const sm = t.match(SHIFT);
       if (sm) { shift += parseFloat(sm[1]); continue; }
       const mk = parseMark(t);
       if (mk && !mk.rest) { pending = mk; continue; }
-      const spec = mk || pending || { rowOff: 0, pin: null, dur: null, lock: false };
-      words.push({
-        text: mk ? mk.rest : t, pin: spec.pin, rowOff: spec.pin != null ? spec.rowOff : 0, durSpec: spec.dur,
-        locked: !!spec.lock, explicit: spec.pin != null || spec.dur != null,
-      });
-      pending = null;
+      push(mk ? mk.rest : t, mk);
     }
     return { shift, words };
   }
   const tokenize = (raw) => tokenizeLine(raw).words;
-  const formatLine = (lead, shift, words) => lead + formatShift(shift) + words.map((w) => formatMark(w) + w.text).join(' ');
+  const formatWord = (w) => formatMark(w) + (w.kind === 'add' ? `<+${cleanAddText(w.text)}>` : w.kind === 'note' ? `<#${cleanAddText(w.text)}>` : w.text);
+  const formatLine = (lead, shift, words) => lead + formatShift(shift) + words.map(formatWord).join(' ');
 
   /** index of the row containing global beat position g (0-based beats from song start) */
   function rowIndexAt(rows, g) {
@@ -124,8 +144,10 @@ CH.lyrics = (() => {
    *  Pinned words are anchors; the others flow evenly between them, weighted by their hold
    *  length. A held (melisma) anchor pushes the following words back by its length. */
   function placeLine(line, rows) {
-    const words = line.words, n = words.length;
-    if (!n) return;
+    // additions (<+…>) and annotations (<#…>) do not take part in the flow of the original words –
+    // adding one never moves the existing words (only a real collision does, see resolveOverlaps)
+    const words = line.words.filter((w) => !w.kind), n = words.length;
+    if (!line.words.length) return;
     const own = rows[line.row];
     const S = line.shift || 0; // line shift (ripple); locked words ignore it
     const start = own.startBeat + S, end = start + own.beats;
@@ -169,7 +191,23 @@ CH.lyrics = (() => {
       }
       prev = next;
     }
-    for (const w of words) {
+    // additions / annotations: on their own count when pinned; otherwise annotations sit at the
+    // next original word, added lyrics halfway between their neighbours (or after the previous
+    // word / at the line start)
+    line.words.forEach((w, i) => {
+      if (!w.kind) return;
+      if (w.pin != null) {
+        const r = rows[Math.min(Math.max(line.row + w.rowOff, 0), rows.length - 1)];
+        w.g = r.startBeat + Math.min(Math.max(w.pin, 1), r.beats + 0.99) - 1 + (w.locked ? 0 : S);
+        return;
+      }
+      const next = line.words.slice(i + 1).find((x) => !x.kind);
+      const prevW = line.words.slice(0, i).reverse().find((x) => !x.kind);
+      const after = prevW ? prevW.g + Math.max(prevW.durSpec || 0, 1) : start;
+      if (w.note) w.g = next ? next.g : after;
+      else w.g = next && prevW ? (prevW.g + (prevW.durSpec || 0) + next.g) / 2 : next ? Math.max(start, next.g - 1) : after;
+    });
+    for (const w of line.words) {
       w.g = Math.min(Math.max(w.g, 0), total - MIN_GAP);
       w.dur = w.durSpec || null;
     }
@@ -189,7 +227,7 @@ CH.lyrics = (() => {
    */
   function resolveOverlaps(lines, total) {
     const all = [];
-    for (const l of lines) for (const w of l.words) { w.rawG = w.g; w.rawDur = w.dur; w.adjusted = w.squeezed = w.conflict = false; all.push(w); }
+    for (const l of lines) for (const w of l.words) { w.rawG = w.g; w.rawDur = w.dur; w.adjusted = w.squeezed = w.conflict = false; if (!w.note) all.push(w); } // annotations may share beats
     const fit = (seg, a, b) => {
       if (!seg.length) return;
       // 1. push overlapping words forward; a pushed word lands at least on the "&" after the
@@ -267,6 +305,10 @@ CH.lyrics = (() => {
     let t = g.offset, beatCursor = 0, bodyVerse = 0;
     for (const s of sections) {
       s.paragraphs = s.paragraphs.filter((p) => p.length);
+      // a section without original lyrics (intro, instrumental…) keeps its structure: lines that
+      // only hold additions / annotations are laid over its rows instead of adding rows
+      s.overlay = [];
+      if (!s.paragraphs.some((p) => p.some((l) => l.words.some((w) => !w.kind)))) { s.overlay = s.paragraphs.flat(); s.paragraphs = []; }
       const meter = parseMeter(s.opts.meter || g.meter);
       const tm = s.timing = {
         meter: s.opts.meter || g.meter,
@@ -314,6 +356,8 @@ CH.lyrics = (() => {
           s.verses.push({ rows: vRows, hidden, rep, index: vi });
         });
       }
+      const firstRow = s.verses.length && s.verses[0].rows.length ? s.verses[0].rows[0].index : Math.max(0, rows.length - 1);
+      for (const l of s.overlay) l.row = firstRow;
     }
     // word placement on the global beat axis (may land in other rows / sections)
     const rowWords = new Map(); // row index -> words displayed in that row
@@ -349,15 +393,18 @@ CH.lyrics = (() => {
   }
 
   /** text of a word range */
+  /** text of a word range – the original lyrics only (additions / annotations are left out),
+   *  unless the range contains nothing but additions */
   function rangeText(model, from, to) {
-    const out = [];
+    const all = [];
     for (const l of model.lines) {
       if (l.n < from.line || l.n > to.line) continue;
       for (const w of l.words) {
-        if (cmp({ line: l.n, word: w.idx }, from) >= 0 && cmp({ line: l.n, word: w.idx }, to) <= 0) out.push(w.text);
+        if (cmp({ line: l.n, word: w.idx }, from) >= 0 && cmp({ line: l.n, word: w.idx }, to) <= 0) all.push(w);
       }
     }
-    return out.join(' ');
+    const orig = all.filter((w) => !w.kind);
+    return (orig.length ? orig : all).map((w) => w.text).join(' ');
   }
   const cmp = (a, b) => (a.line - b.line) || (a.word - b.word);
 
@@ -541,6 +588,67 @@ CH.lyrics = (() => {
     }
   }
 
+  /**
+   * Add text that is not in the original lyrics – kind 'add' (sung, <+…>) or 'note' (annotation,
+   * <#…>) – at count `beat` (1-based, fractional ok) of row `rowIndex`, optionally held `dur` counts.
+   * The item goes into the lyric line of that row, between the words at its time; rows without
+   * lyrics (instrumental / padding rows) use the previous (or next) lyric line of the same section
+   * with a cross-row marker; a section without any lyrics gets a new line for its additions.
+   * Returns {text, info} (overlaps are resolved like for every timing edit).
+   */
+  const newInfo = () => ({ changed: 1, skippedLocked: 0, delta: 0, rippled: 0, stoppedAt: null, squeezed: 0, adjusted: 0, conflicts: 0 });
+
+  function addItem(text, timing, rowIndex, beat, item) {
+    const model = parse(text, timing);
+    const row = model.rows[rowIndex];
+    if (!row || !cleanAddText(item.text)) return { text, info: {} };
+    const g = row.startBeat + beat - 1;
+    const src = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+    const word = { text: cleanAddText(item.text), kind: item.kind === 'note' ? 'note' : 'add', durSpec: item.dur > 0 ? item.dur : null, locked: false };
+    const sameSection = (r) => r.section === row.section;
+    let host = row.line && row.rep === 0 ? row.line : null;
+    for (let i = rowIndex - 1; !host && i >= 0 && sameSection(model.rows[i]); i--) { const r = model.rows[i]; if (r.line && r.rep === 0) host = r.line; }
+    for (let i = rowIndex + 1; !host && i < model.rows.length && sameSection(model.rows[i]); i++) { const r = model.rows[i]; if (r.line && r.rep === 0) host = r.line; }
+    if (!host && row.section.overlay && row.section.overlay.length) host = row.section.overlay[0]; // additions line of an instrumental section
+    if (!host) {
+      // section without lyrics: new line right after its header – it takes the section's first row
+      const firstRow = row.section.verses[0].rows[0].index;
+      const r = model.rows[rowIndexAt(model.rows, g)];
+      Object.assign(word, { pin: +(g - r.startBeat + 1).toFixed(2), rowOff: r.index - firstRow });
+      src.splice(row.section.headerLine + 1, 0, formatLine('', 0, [word]));
+      return finish(src.join('\n'), timing, [], newInfo());
+    }
+    const spec = specAt(model, host, g, word.durSpec);
+    Object.assign(word, { pin: +(+spec.pin).toFixed(2), rowOff: spec.rowOff });
+    const tl = tokenizeLine(host.raw);
+    let at = host.words.findIndex((w) => w.g > g + 1e-6); // before the first word that comes later
+    if (at < 0) at = host.words.length;
+    tl.words.splice(at, 0, word);
+    src[host.src] = formatLine(host.raw.match(/^\s*/)[0], tl.shift, tl.words);
+    return finish(src.join('\n'), timing, [], newInfo());
+  }
+
+  /** change ({text, kind, dur}) or remove (null) an addition / annotation; a line left with
+   *  nothing in it is removed, so its row becomes an empty (instrumental) row again */
+  function editItem(text, timing, lineN, wordIdx, change) {
+    const model = parse(text, timing);
+    const line = model.lines[lineN];
+    const src = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+    if (!line) return { text, info: {} };
+    const tl = tokenizeLine(line.raw);
+    const w = tl.words[wordIdx];
+    if (!w) return { text, info: {} };
+    if (!change) tl.words.splice(wordIdx, 1);
+    else {
+      w.text = cleanAddText(change.text) || w.text;
+      if (change.kind) w.kind = change.kind;
+      if (change.dur !== undefined) w.durSpec = change.dur > 0 ? change.dur : null;
+    }
+    if (!tl.words.length) src.splice(line.src, 1);
+    else src[line.src] = formatLine(line.raw.match(/^\s*/)[0], tl.shift, tl.words);
+    return finish(src.join('\n'), timing, [], newInfo());
+  }
+
   function clearBeats(text, lyricLine) {
     const model = parse(text);
     const line = lyricLine == null ? null : model.lines[lyricLine];
@@ -577,5 +685,5 @@ CH.lyrics = (() => {
     return null;
   }
 
-  return { parse, parseHeader, formatHeader, tokenize, tokenizeLine, rangeText, cmp, setWordTiming, specAt, wordsIn, globalBeat, retime, rowIndexAt, clearBeats, setHeader, insertSection, rowAtTime, kindOf, parseMeter };
+  return { parse, parseHeader, formatHeader, tokenize, tokenizeLine, addItem, editItem, rangeText, cmp, setWordTiming, specAt, wordsIn, globalBeat, retime, rowIndexAt, clearBeats, setHeader, insertSection, rowAtTime, kindOf, parseMeter };
 })();
