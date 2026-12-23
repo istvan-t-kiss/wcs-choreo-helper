@@ -24,6 +24,7 @@ CH.lyrics = (() => {
   const HEADER = /^\s*\[([^\]]*)\]\s*$/;
   const MARK = /^\{(?:([+-]?\d+):)?(\d+(?:\.\d+)?)?(?:~(\d+(?:\.\d+)?))?(!)?\}(.*)$/;
   const SHIFT = /^\{@([+-]?\d+(?:\.\d+)?)\}$/;
+  const LINEROW = /^\{L(\d+)\}$/; // manual structure: the line sits on row n of its section
   const MIN_GAP = 0.125; // smallest distance between two word starts (counts)
   const TOL = 0.011;     // tolerance (pins are stored with 2 decimals)
   const PUSH_GAP = 0.5;  // preferred spacing for words that had to be pushed aside ("&")
@@ -31,7 +32,7 @@ CH.lyrics = (() => {
   const KINDS = [
     ['intro', /^intro/i], ['outro', /^(outro|ending|coda)/i], ['prechorus', /^pre-?chorus/i],
     ['chorus', /^(chorus|refrain|hook)/i], ['bridge', /^bridge/i], ['break', /^(break|instrumental|solo|interlude)/i],
-    ['verse', /^verse/i],
+    ['verse', /^verse/i], ['unmapped', /^unmapped/i],
   ];
   const kindOf = (name) => (KINDS.find(([, re]) => re.test(name)) || ['section'])[0];
 
@@ -101,7 +102,7 @@ CH.lyrics = (() => {
 
   function tokenizeLine(raw) {
     const words = [];
-    let pending = null, shift = 0;
+    let pending = null, shift = 0, row = null;
     const push = (text, spec, kind) => {
       spec = spec || pending || { rowOff: 0, pin: null, dur: null, lock: false };
       words.push({
@@ -120,15 +121,18 @@ CH.lyrics = (() => {
       const t = m[0];
       const sm = t.match(SHIFT);
       if (sm) { shift += parseFloat(sm[1]); continue; }
+      const lm = t.match(LINEROW);
+      if (lm) { row = parseInt(lm[1], 10); continue; }
       const mk = parseMark(t);
       if (mk && !mk.rest) { pending = mk; continue; }
       push(mk ? mk.rest : t, mk);
     }
-    return { shift, words };
+    return { shift, words, row };
   }
   const tokenize = (raw) => tokenizeLine(raw).words;
   const formatWord = (w) => formatMark(w) + (w.kind === 'add' ? `<+${cleanAddText(w.text)}>` : w.kind === 'note' ? `<#${cleanAddText(w.text)}>` : w.text);
-  const formatLine = (lead, shift, words) => lead + formatShift(shift) + words.map(formatWord).join(' ');
+  /** one lyrics line: optional row marker {Ln} (manual structure), line shift, words */
+  const formatLine = (lead, shift, words, row) => lead + (row ? `{L${row}} ` : '') + formatShift(shift) + words.map(formatWord).join(' ');
 
   /** index of the row containing global beat position g (0-based beats from song start) */
   function rowIndexAt(rows, g) {
@@ -277,6 +281,7 @@ CH.lyrics = (() => {
       bpm: +timing.bpm || 0,
       offset: +timing.offset || 0,
       countStyle: timing.countStyle || 'line',
+      manual: timing.structure === 'manual',
     };
     const src = String(text || '').replace(/\r\n?/g, '\n').split('\n');
     const sections = [];
@@ -294,7 +299,7 @@ CH.lyrics = (() => {
       if (!raw.trim()) { if (cur && cur.paragraphs[cur.paragraphs.length - 1].length) cur.paragraphs.push([]); return; }
       if (!cur) newSection('', {}, -1);
       const tl = tokenizeLine(raw);
-      const line = { n: lyricNo++, src: i, raw, words: tl.words, shift: tl.shift };
+      const line = { n: lyricNo++, src: i, raw, words: tl.words, shift: tl.shift, rowMark: tl.row };
       line.words.forEach((w, wi) => { w.idx = wi; w.line = line.n; });
       lines.push(line);
       cur.paragraphs[cur.paragraphs.length - 1].push(line);
@@ -305,10 +310,12 @@ CH.lyrics = (() => {
     let t = g.offset, beatCursor = 0, bodyVerse = 0;
     for (const s of sections) {
       s.paragraphs = s.paragraphs.filter((p) => p.length);
+      // [Unmapped lyrics]: lyrics not placed on the structure yet – no rows, not in the timeline
+      if (s.kind === 'unmapped') { s.unmapped = true; s.verses = []; s.overlay = []; s.timing = { meter: g.meter }; continue; }
       // a section without original lyrics (intro, instrumental…) keeps its structure: lines that
       // only hold additions / annotations are laid over its rows instead of adding rows
       s.overlay = [];
-      if (!s.paragraphs.some((p) => p.some((l) => l.words.some((w) => !w.kind)))) { s.overlay = s.paragraphs.flat(); s.paragraphs = []; }
+      if (!g.manual && !s.paragraphs.some((p) => p.some((l) => l.words.some((w) => !w.kind)))) { s.overlay = s.paragraphs.flat(); s.paragraphs = []; }
       const meter = parseMeter(s.opts.meter || g.meter);
       const tm = s.timing = {
         meter: s.opts.meter || g.meter,
@@ -320,18 +327,34 @@ CH.lyrics = (() => {
         repeat: Math.max(1, +s.opts.repeat || 1),
         countStyle: s.opts.counts || g.countStyle,
       };
-      // build verses: each paragraph starts a verse; split long paragraphs; pad short ones
       const verses = [];
-      for (const p of s.paragraphs) {
-        for (let k = 0; k < p.length; k += tm.linesPerVerse) verses.push(p.slice(k, k + tm.linesPerVerse));
-      }
-      let total = verses.reduce((a, v) => a + v.length, 0);
-      if (!verses.length && !tm.minLines) verses.push([]);
-      for (const v of verses) while (v.length < tm.linesPerVerse && (s.opts.pad !== 'no')) { v.push(null); total++; }
-      while (total < tm.minLines) {
-        let last = verses[verses.length - 1];
-        if (!last || last.length >= tm.linesPerVerse) { last = []; verses.push(last); }
-        last.push(null); total++;
+      s.mapped = []; // manual structure: lyric lines with their row number in the section
+      if (g.manual) {
+        // manual structure: the section has `lines=` rows (default: one verse); each lyrics line
+        // sits on its {Ln} row (unmarked lines follow the previous line); several lines may share
+        // a row, rows without lyrics stay empty
+        let prevNo = 0;
+        for (const l of s.paragraphs.flat()) { l.rowNo = l.rowMark || prevNo + 1; prevNo = l.rowNo; s.mapped.push(l); }
+        const count = Math.max(tm.minLines || tm.linesPerVerse, ...s.mapped.map((l) => l.rowNo));
+        const host = [];
+        for (const l of s.mapped) if (!host[l.rowNo]) host[l.rowNo] = l;
+        for (let k = 1; k <= count; k++) {
+          if ((k - 1) % tm.linesPerVerse === 0) verses.push([]);
+          verses[verses.length - 1].push(host[k] || null);
+        }
+      } else {
+        // build verses: each paragraph starts a verse; split long paragraphs; pad short ones
+        for (const p of s.paragraphs) {
+          for (let k = 0; k < p.length; k += tm.linesPerVerse) verses.push(p.slice(k, k + tm.linesPerVerse));
+        }
+        let total = verses.reduce((a, v) => a + v.length, 0);
+        if (!verses.length && !tm.minLines) verses.push([]);
+        for (const v of verses) while (v.length < tm.linesPerVerse && (s.opts.pad !== 'no')) { v.push(null); total++; }
+        while (total < tm.minLines) {
+          let last = verses[verses.length - 1];
+          if (!last || last.length >= tm.linesPerVerse) { last = []; verses.push(last); }
+          last.push(null); total++;
+        }
       }
       const B = tm.beatsPerLine;
       const beatDur = tm.bpm ? 60 / tm.bpm : null;
@@ -358,6 +381,8 @@ CH.lyrics = (() => {
       }
       const firstRow = s.verses.length && s.verses[0].rows.length ? s.verses[0].rows[0].index : Math.max(0, rows.length - 1);
       for (const l of s.overlay) l.row = firstRow;
+      s.firstRows = s.verses.filter((v) => v.rep === 0).flatMap((v) => v.rows); // rows of the first pass
+      for (const l of s.mapped) if (l.row == null && s.firstRows[l.rowNo - 1]) l.row = s.firstRows[l.rowNo - 1].index; // lines sharing a row
     }
     // timing of the counts: a tempo map (variable tempo) when given, otherwise the constant tempo
     // (song BPM, section bpm= overrides) computed above
@@ -375,9 +400,11 @@ CH.lyrics = (() => {
     const push = (map, k, v) => { if (!map.has(k)) map.set(k, []); map.get(k).push(v); };
     if (rows.length) {
       const total = beatCursor;
-      for (const line of lines) placeLine(line, rows);
-      resolveOverlaps(lines, total);
-      for (const line of lines) {
+      const placed = lines.filter((l) => l.row != null); // unmapped lyrics are not on the timeline
+      for (const l of lines) if (l.row == null) for (const w of l.words) { w.g = null; w.row = null; w.time = null; w.unplaced = true; }
+      for (const line of placed) placeLine(line, rows);
+      resolveOverlaps(placed, total);
+      for (const line of placed) {
         for (const w of line.words) {
           const r = rows[rowIndexAt(rows, w.g)];
           w.row = r.index;
@@ -445,7 +472,7 @@ CH.lyrics = (() => {
         w.durSpec = s.dur > 0 ? +(+s.dur).toFixed(2) : null;
         w.locked = !!s.lock && w.pin != null;
       }
-      src[line.src] = formatLine(line.raw.match(/^\s*/)[0], tl.shift, tl.words);
+      src[line.src] = formatLine(line.raw.match(/^\s*/)[0], tl.shift, tl.words, tl.row);
     }
     return src.join('\n');
   }
@@ -492,7 +519,7 @@ CH.lyrics = (() => {
    */
   function retime(text, timing, from, to, mode, gStart, span, opts = {}) {
     const model = parse(text, timing);
-    const all = wordsIn(model, from, to);
+    const all = wordsIn(model, from, to).filter((w) => w.g != null); // unmapped lyrics have no timing
     const info = { changed: 0, skippedLocked: 0, delta: 0, rippled: 0, stoppedAt: null, squeezed: 0, adjusted: 0, conflicts: 0 };
     if (!all.length) return { text, info };
     const lineOf = (w) => model.lines[w.line];
@@ -634,7 +661,7 @@ CH.lyrics = (() => {
     let at = host.words.findIndex((w) => w.g > g + 1e-6); // before the first word that comes later
     if (at < 0) at = host.words.length;
     tl.words.splice(at, 0, word);
-    src[host.src] = formatLine(host.raw.match(/^\s*/)[0], tl.shift, tl.words);
+    src[host.src] = formatLine(host.raw.match(/^\s*/)[0], tl.shift, tl.words, tl.row);
     return finish(src.join('\n'), timing, [], newInfo());
   }
 
@@ -655,8 +682,159 @@ CH.lyrics = (() => {
       if (change.dur !== undefined) w.durSpec = change.dur > 0 ? change.dur : null;
     }
     if (!tl.words.length) src.splice(line.src, 1);
-    else src[line.src] = formatLine(line.raw.match(/^\s*/)[0], tl.shift, tl.words);
+    else src[line.src] = formatLine(line.raw.match(/^\s*/)[0], tl.shift, tl.words, tl.row);
     return finish(src.join('\n'), timing, [], newInfo());
+  }
+
+  // ---------------------------------------------------------------- manual structure & mapping
+  const UNMAPPED = 'Unmapped lyrics';
+  const splitSrc = (text) => String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  const join = (src) => src.join('\n').replace(/\n{3,}/g, '\n\n');
+
+  /** set / replace one option of a section header (null removes it) */
+  function setSectionOpt(src, s, key, value) {
+    const opts = Object.assign({}, s.opts);
+    if (value == null) delete opts[key]; else opts[key] = value;
+    if (s.headerLine >= 0) src[s.headerLine] = formatHeader(s.name, opts);
+    return opts;
+  }
+
+  /**
+   * Automatic structure (rows from the lyrics lines) → manual structure. Nothing moves: every
+   * section gets `lines=` = its current number of rows and every lyrics line a {Ln} marker for
+   * the row it is on now.
+   */
+  function toManual(text, timing) {
+    const m = parse(text, Object.assign({}, timing, { structure: 'lyrics' }));
+    const src = splitSrc(text);
+    for (const s of m.sections) {
+      if (s.unmapped) continue;
+      const firstPass = s.verses.filter((v) => v.rep === 0).flatMap((v) => v.rows);
+      const first = firstPass.length ? firstPass[0].index : null;
+      for (const l of [...s.paragraphs.flat(), ...s.overlay]) {
+        if (l.row == null || first == null) continue;
+        const tl = tokenizeLine(l.raw);
+        src[l.src] = formatLine(l.raw.match(/^\s*/)[0], tl.shift, tl.words, l.row - first + 1);
+      }
+      if (s.headerLine >= 0) setSectionOpt(src, s, 'lines', String(firstPass.length));
+    }
+    let out = join(src);
+    const implicit = m.sections[0] && m.sections[0].headerLine < 0 && !m.sections[0].unmapped;
+    if (implicit) {
+      const n = m.sections[0].verses.filter((v) => v.rep === 0).flatMap((v) => v.rows).length;
+      out = formatHeader('Verse', { lines: String(n) }) + '\n' + out;
+    }
+    return out;
+  }
+
+  /** manual → automatic structure: row markers are removed, the lyrics lines fill the rows in
+   *  order again (lines= stays as a minimum number of lines) */
+  function toAutomatic(text) {
+    return splitSrc(text).map((l) => (HEADER.test(l) ? l : l.replace(/^(\s*)\{L\d+\}\s*/, '$1'))).join('\n');
+  }
+
+  /** insert a lyrics line into section s at row number rowNo (keeps the lines ordered by row) */
+  function insertMapped(src, s, rowNo, lineText) {
+    const after = s.mapped.filter((l) => l.rowNo <= rowNo).map((l) => l.src);
+    const before = s.mapped.filter((l) => l.rowNo > rowNo).map((l) => l.src);
+    const at = before.length ? Math.min(...before) : after.length ? Math.max(...after) + 1 : s.headerLine + 1;
+    src.splice(at, 0, lineText);
+  }
+
+  /**
+   * Put lyrics line `lineN` on row `rowIndex` (manual structure). With `beat`, its first word is
+   * pinned to that count. The line is moved into the row's section in lyrics.txt.
+   */
+  function mapLine(text, timing, lineN, rowIndex, beat) {
+    const m = parse(text, Object.assign({}, timing, { structure: 'manual' }));
+    const line = m.lines[lineN], r = m.rows[rowIndex];
+    if (!line || !r) return { text, error: 'Nothing to map' };
+    const s = r.section;
+    const rowNo = s.firstRows.findIndex((x) => x.index === rowIndex) + 1;
+    if (rowNo < 1) return { text, error: 'Map onto the first pass of a repeated section' };
+    const tl = tokenizeLine(line.raw);
+    if (beat != null && tl.words.length) {
+      // first word on the chosen count; the other words keep their relative pins or flow after it
+      const w0 = tl.words[0];
+      Object.assign(w0, { pin: +(+beat).toFixed(2), rowOff: 0, locked: false, explicit: true });
+    }
+    const lineText = formatLine('', tl.shift, tl.words, rowNo);
+    const src = splitSrc(text);
+    src.splice(line.src, 1);                       // remove from its old place…
+    const m2 = parse(join(src), Object.assign({}, timing, { structure: 'manual' }));
+    const s2 = m2.sections.find((x) => x.headerLine >= 0 && x.name === s.name && x.headerLine === s.headerLine - (line.src < s.headerLine ? 1 : 0));
+    if (!s2) return { text, error: 'Section not found' };
+    const src2 = splitSrc(join(src));
+    insertMapped(src2, s2, rowNo, lineText);       // …and put it on its row
+    return finish(join(src2), Object.assign({}, timing, { structure: 'manual' }), [], newInfo());
+  }
+
+  /** move lyrics line `lineN` to [Unmapped lyrics] (created at the end when missing) */
+  function unmapLine(text, lineN) {
+    const m = parse(text, { structure: 'manual' });
+    const line = m.lines[lineN];
+    if (!line) return text;
+    const tl = tokenizeLine(line.raw);
+    tl.words.forEach((w) => { if (!w.locked) { w.pin = null; w.rowOff = 0; } });
+    const lineText = formatLine('', 0, tl.words, null);
+    const src = splitSrc(text);
+    src.splice(line.src, 1);
+    let hdr = src.findIndex((l) => { const hm = l.match(HEADER); return hm && kindOf(parseHeader(hm[1]).name) === 'unmapped'; });
+    if (hdr < 0) { while (src.length && !src[src.length - 1].trim()) src.pop(); src.push('', `[${UNMAPPED}]`); hdr = src.length - 1; }
+    let end = hdr + 1;
+    while (end < src.length && !HEADER.test(src[end])) end++;
+    while (end > hdr + 1 && !src[end - 1].trim()) end--;
+    src.splice(end, 0, lineText);
+    return join(src);
+  }
+
+  /** add pasted lyrics (one line each) to [Unmapped lyrics] */
+  function addUnmapped(text, lyricsText) {
+    let out = text;
+    const add = splitSrc(lyricsText).map((l) => l.trim()).filter((l) => l && !HEADER.test(l));
+    if (!add.length) return text;
+    const src = splitSrc(out);
+    let hdr = src.findIndex((l) => { const hm = l.match(HEADER); return hm && kindOf(parseHeader(hm[1]).name) === 'unmapped'; });
+    if (hdr < 0) { while (src.length && !src[src.length - 1].trim()) src.pop(); src.push('', `[${UNMAPPED}]`); hdr = src.length - 1; }
+    let end = hdr + 1;
+    while (end < src.length && !HEADER.test(src[end])) end++;
+    while (end > hdr + 1 && !src[end - 1].trim()) end--;
+    src.splice(end, 0, ...add);
+    out = join(src);
+    return out;
+  }
+
+  /** map every unmapped line, in order, onto the next free rows after the last mapped one */
+  function autoMap(text, timing) {
+    let out = text;
+    for (let guard = 0; guard < 500; guard++) {
+      const m = parse(out, Object.assign({}, timing, { structure: 'manual' }));
+      const un = m.sections.find((s) => s.unmapped);
+      const next = un && un.paragraphs.flat()[0];
+      if (!next) break;
+      const used = new Set(m.lines.filter((l) => l.row != null).map((l) => l.row));
+      const lastUsed = Math.max(-1, ...used);
+      const free = m.rows.find((r) => r.index > lastUsed && r.rep === 0 && !r.hidden && !used.has(r.index));
+      if (!free) break;
+      const res = mapLine(out, timing, next.n, free.index);
+      if (res.error) break;
+      out = res.text;
+    }
+    return out;
+  }
+
+  /** manual structure: add (+1) / remove (−1) a line at the end of a section */
+  function changeSectionLines(text, timing, sectionId, delta) {
+    const m = parse(text, Object.assign({}, timing, { structure: 'manual' }));
+    const s = m.sections.find((x) => x.id === sectionId);
+    if (!s || s.headerLine < 0) return { text, error: 'This section has no header' };
+    const cur = s.firstRows.length, n = cur + delta;
+    if (n < 1) return { text, error: 'A section needs at least one line' };
+    const lastUsed = Math.max(0, ...s.mapped.map((l) => l.rowNo));
+    if (n < lastUsed) return { text, error: `Line ${lastUsed} of this section has lyrics – unmap them first` };
+    const src = splitSrc(text);
+    setSectionOpt(src, s, 'lines', String(n));
+    return { text: src.join('\n') };
   }
 
   function clearBeats(text, lyricLine) {
@@ -717,5 +895,5 @@ CH.lyrics = (() => {
     return { row: r, beat: Math.min(r.beats, Math.floor(b - r.startBeat + 1e-6) + 1), position: b };
   }
 
-  return { parse, parseHeader, formatHeader, tokenize, tokenizeLine, addItem, editItem, rangeText, cmp, setWordTiming, specAt, wordsIn, globalBeat, retime, rowIndexAt, clearBeats, setHeader, insertSection, rowAtTime, kindOf, parseMeter };
+  return { parse, parseHeader, formatHeader, tokenize, tokenizeLine, addItem, editItem, toManual, toAutomatic, mapLine, unmapLine, addUnmapped, autoMap, changeSectionLines, rangeText, cmp, setWordTiming, specAt, wordsIn, globalBeat, retime, rowIndexAt, clearBeats, setHeader, insertSection, rowAtTime, kindOf, parseMeter };
 })();

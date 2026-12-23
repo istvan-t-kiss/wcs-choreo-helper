@@ -124,6 +124,15 @@ CH.lyricsView = (() => {
   }
 
   async function loadLyricsText(txt) {
+    // strip LRC timestamps "[00:12.34]"
+    txt = txt.replace(/^\s*\[\d+:\d+(?:\.\d+)?\]\s*/gm, '');
+    if (app.project.meta.timing.structure === 'manual') { // manual structure: keep it, add the lines as unmapped lyrics
+      await app.project.commit('Before adding lyrics');
+      app.project.lyrics = L.addUnmapped(app.project.lyrics, txt);
+      app.project.touch('lyrics');
+      toast('Added as unmapped lyrics – map them in 🔗 Structure & mapping', 'info', 5000);
+      return;
+    }
     if (app.project.lyrics.trim() && !(await CH.util.confirm('Replace lyrics', 'Replace the current lyrics with the file content? (The previous version stays in the history.)', 'Replace'))) return;
     // strip LRC timestamps "[00:12.34]"
     txt = txt.replace(/^\s*\[\d+:\d+(?:\.\d+)?\]\s*/gm, '');
@@ -175,6 +184,7 @@ CH.lyricsView = (() => {
     }
     let bodyVerseNo = 0;
     for (const s of model.sections) {
+      if (s.unmapped) continue; // [Unmapped lyrics] are not part of the structure (see 🔗 Structure & mapping)
       const sec = h('section.lsec.k-' + s.kind, { dataset: { sid: s.id } });
       const tm = s.timing;
       const first = s.verses.find((v) => v.rows.length);
@@ -187,6 +197,9 @@ CH.lyricsView = (() => {
         custom ? h('span.chip.small', 'custom timing') : null,
         startT != null ? h('button.time-btn', { title: 'Play from here', dataset: { seek: startT } }, '▶ ' + fmtTime(startT)) : null,
         h('span.spacer'),
+        model.timing.manual && s.headerLine >= 0 ? h('span.sec-lines',
+          h('button.icon.ghost.small', { title: 'Remove the last line of counts of this section', on: { click: () => CH.mapping.changeLines(s.id, -1) } }, '− line'),
+          h('button.icon.ghost.small', { title: 'Add a line of counts to this section', on: { click: () => CH.mapping.changeLines(s.id, +1) } }, '＋ line')) : null,
         h('button.icon.ghost', { title: 'Section settings', on: { click: () => sectionDialog(s) } }, '⚙'),
       ));
       for (const v of s.verses) {
@@ -203,6 +216,7 @@ CH.lyricsView = (() => {
     layoutLanes();
     lastNow = null;
     if (selection && selection.from) markSelection();
+    if (CH.mapping && document.body.dataset.tab === 'mapping-tab') CH.mapping.render();
   }
 
   const beatLabel = (b) => {
@@ -787,5 +801,5 @@ CH.lyricsView = (() => {
     app.project.touch('lyrics');
   }
 
-  return { init, render, setTime, revealLink, setEditMode, syncToolbar, isEditing: () => editMode };
+  return { init, render, setTime, revealLink, setEditMode, syncToolbar, isEditing: () => editMode, targetAt: dropTarget };
 })();

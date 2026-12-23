@@ -842,7 +842,9 @@
     $$('#main-tabs [data-tab]').forEach((x) => { x.classList.toggle('active', x.dataset.tab === id); x.setAttribute('aria-selected', x.dataset.tab === id); });
     $$('.main-view').forEach((v) => { v.hidden = v.id !== id; });
     document.body.dataset.tab = id;
+    CH.mapping.tabShown(id); // the lyrics / counts pane lives in the mapping tab while it is shown
     if (id === 'metronome-tab') CH.metronome.render();
+    if (id === 'mapping-tab') app.lyricsView.render();
     if (id === 'panes') app.lyricsView.render();
     if (app.onTabShown) app.onTabShown(id);
   };
@@ -856,6 +858,7 @@
     CH.historyView.init(app);
     CH.browser.init(app);
     CH.metronome.init(app);
+    CH.mapping.init(app);
     wire();
     app.showTab('panes');
     document.body.classList.add('no-project');

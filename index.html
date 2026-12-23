@@ -62,6 +62,7 @@
 
   <nav id="main-tabs" role="tablist">
     <button role="tab" data-tab="panes" class="active" title="Lyrics, counts and ideas">💃 Choreography</button>
+    <button role="tab" data-tab="mapping-tab" title="Automatic or manual structure; map lyrics lines and words onto the counts">🔗 Structure &amp; mapping</button>
     <button role="tab" data-tab="metronome-tab" title="Time signature, subdivisions and sounds of the metronome">♩ Metronome</button>
   </nav>
 
@@ -127,6 +128,7 @@
     </section>
   </main>
 
+  <section id="mapping-tab" class="main-view tab-view" hidden></section>
   <section id="metronome-tab" class="main-view tab-view" hidden></section>
 
   <div id="mobile-tabs">
@@ -155,6 +157,7 @@
   <script src="js/lyricsView.js"></script>
   <script src="js/ideasView.js"></script>
   <script src="js/historyView.js"></script>
+  <script src="js/mapping.js"></script>
   <script src="js/browser.js"></script>
   <script src="js/app.js"></script>
 </body>

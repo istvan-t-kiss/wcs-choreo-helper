@@ -92,6 +92,48 @@ Keyboard shortcuts: `Space` play/pause · `t` tap tempo · `a` anchor the count 
 - Section `bpm=` overrides in the lyrics apply to steady tempo. With a tempo map, the map
   defines all timing.
 
+### Structure & mapping (🔗 tab): automatic or manual structure
+
+There are two ways to build the musical structure: the sections, their lines of counts, verses,
+meters and tempo. You choose one in the **🔗 Structure & mapping** tab.
+
+- **Automatic** (the default, as before): every lyrics line becomes a line of counts, blank
+  lines start verses, and `[Section | options]` headers set the timing.
+- **Manual:** you build the structure yourself and then map the lyrics onto it.
+  - **Building the structure** works the same as before (sections, meter, counts per line,
+    lines per verse, tempo, repeats), but each section's number of lines is set explicitly with
+    `lines=`. In manual mode every section header has **− line / ＋ line** buttons.
+  - **Mapping** happens in a split view: the lyrics on the left, the counts on the right. The
+    counts view is the same one as in the choreography tab, so all the word tools work there
+    too.
+    - Drag a **lyrics line** onto a count, and its first word lands on that count (the right
+      half of a count means "&").
+    - Drag a **single word** onto any count, in any line or section.
+    - Or press **⇥** (double‑click for a single word) and then click a count.
+    - **↩** or dropping a line on the *Unmapped lyrics* list unmaps it.
+    - **＋ Add lyrics…** adds pasted lines as unmapped lyrics; **⇣ Auto‑map unmapped** places
+      them, in order, on the next free lines.
+    - Lines can go on any line of counts, several lyrics lines can share one, and lines of
+      counts may stay empty, for instance for an instrumental passage.
+  - **Opening a lyrics file** in manual mode adds its lines as unmapped lyrics; the structure is
+    kept.
+- **Switching** from automatic to manual is lossless: every section gets `lines=` for its
+  current number of lines, and every lyrics line stays exactly where it was. Switching back
+  fills the lines of each section in order again. Both switches save a version first.
+
+In `lyrics.txt`, a mapped line starts with `{L3}`, meaning row 3 of its section. Lyrics that
+aren't placed yet are listed under `[Unmapped lyrics]`, which never takes part in the
+timeline:
+
+```text
+[Chorus | lines=4]
+{L1} Send me your midnight signals
+{L3} {5}Every pulse a little louder        ← line 3, starting on count 5; line 2 stays empty
+
+[Unmapped lyrics]
+A line that is not placed yet
+```
+
 ### Metronome (♩ Metronome tab)
 
 The metronome has its own tab, so the choreography view stays uncluttered. Tabs below the player
@@ -369,6 +411,7 @@ js/fs.js           File System Access adapter + browser storage, both with an fs
 js/vcs.js          git: commit, history graph, restore, fork, switch, semantic merge
 js/tempo.js        tempo maps, beat detection from audio, tap and anchor fitting
 js/metronome.js    metronome: time signature, per-beat subdivisions, synthesized sounds, scheduler
+js/mapping.js      structure & mapping tab: automatic / manual structure, lyrics → counts mapping
 js/lyrics.js       lyrics parser, sections, verse/line/beat layout, timing
 js/project.js      project files, media, import/export; settings
 js/players.js      YouTube / Vimeo / Spotify / HTML5 / link players behind one interface
